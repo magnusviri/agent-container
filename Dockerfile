@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     imagemagick \
     less \
     vim \
+    xxd \
     tree \
     locales \
     git \

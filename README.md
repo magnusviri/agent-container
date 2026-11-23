@@ -265,6 +265,7 @@ Tesseract OCR
 tree
 less
 vim
+xxd
 micro
 
 gcc
