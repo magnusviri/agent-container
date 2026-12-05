@@ -239,6 +239,7 @@ Python (managed by mise)
 Ruby / Bundler (managed by mise)
 Node.js / npm (managed by mise)
 .NET SDK / C# (optional, managed by mise)
+Jamf CLI (optional)
 uv
 hf (Hugging Face CLI)
 PowerShell
@@ -930,11 +931,15 @@ the launcher will ask you to run `agent delete` before it starts one of them.
 
 The Dockerfile installs the latest version of each configurable language runtime,
 coding agent, and the Hugging Face `hf` CLI by default. Language runtimes, Go,
-Swift, .NET, and Terraform are installed with `mise`; `hf` is installed with `uv`.
+Swift, .NET, and Terraform are installed with `mise`; `hf` is installed with `uv`;
+and [Jamf CLI](https://github.com/Jamf-Concepts/jamf-cli/releases) is installed
+from its GitHub releases.
 Every tool setting accepts an exact version, `latest`, or an empty value. An
 empty value omits that tool from the image. Go, Swift, .NET, and Terraform are
 omitted by default; set `GO_VERSION`, `SWIFT_VERSION`, `DOTNET_VERSION`, or
-`TERRAFORM_VERSION` to an exact version or `latest` to install it. Debian remains a required base image and
+`TERRAFORM_VERSION` to an exact version or `latest` to install it. Jamf CLI is
+also omitted by default; set `JAMF_CLI_VERSION` to an exact version or `latest`
+to install it. Debian remains a required base image and
 continues to use its configured image tag. You do not need a `versions.env` file
 unless you want to pin, update, or omit one or more tools.
 
@@ -977,6 +982,7 @@ GO_VERSION=latest
 SWIFT_VERSION=latest
 DOTNET_VERSION=latest
 TERRAFORM_VERSION=latest
+JAMF_CLI_VERSION=latest
 ```
 
 Using `latest` makes builds less stable because the installed version can

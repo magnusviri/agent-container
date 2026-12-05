@@ -131,6 +131,7 @@ ARG GO_VERSION=
 ARG SWIFT_VERSION=
 ARG DOTNET_VERSION=
 ARG TERRAFORM_VERSION=
+ARG JAMF_CLI_VERSION=
 ARG HF_VERSION=latest
 ARG BUNDLER_VERSION=latest
 ARG CLAUDE_CODE_VERSION=latest
@@ -144,6 +145,7 @@ ENV PYTHON_VERSION=${PYTHON_VERSION} \
     SWIFT_VERSION=${SWIFT_VERSION} \
     DOTNET_VERSION=${DOTNET_VERSION} \
     TERRAFORM_VERSION=${TERRAFORM_VERSION} \
+    JAMF_CLI_VERSION=${JAMF_CLI_VERSION} \
     HF_VERSION=${HF_VERSION} \
     CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION} \
     CODEX_VERSION=${CODEX_VERSION} \
@@ -185,6 +187,27 @@ RUN set -eux; \
     if [ -n "$DOTNET_VERSION" ]; then dotnet --version; fi; \
     if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; fi; \
     mise reshim
+
+RUN set -eux; \
+    if [ -n "$JAMF_CLI_VERSION" ]; then \
+        if [ "$JAMF_CLI_VERSION" = "latest" ]; then \
+            jamf_cli_tag="$(curl -fsSL https://api.github.com/repos/Jamf-Concepts/jamf-cli/releases/latest | jq -r '.tag_name')"; \
+        else \
+            jamf_cli_tag="$JAMF_CLI_VERSION"; \
+        fi; \
+        jamf_cli_version="${jamf_cli_tag#v}"; \
+        case "$(dpkg --print-architecture)" in \
+            amd64) jamf_cli_arch=amd64 ;; \
+            arm64) jamf_cli_arch=arm64 ;; \
+            *) echo "Unsupported architecture for jamf-cli: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+        esac; \
+        jamf_cli_archive="jamf-cli-${jamf_cli_version}-linux-${jamf_cli_arch}.tar.gz"; \
+        curl -fsSL "https://github.com/Jamf-Concepts/jamf-cli/releases/download/${jamf_cli_tag}/${jamf_cli_archive}" -o /tmp/jamf-cli.tar.gz; \
+        tar -xzf /tmp/jamf-cli.tar.gz -C /tmp; \
+        install -m 0755 /tmp/jamf-cli /usr/local/bin/jamf-cli; \
+        rm -f /tmp/jamf-cli.tar.gz /tmp/jamf-cli; \
+        jamf-cli --version; \
+    fi
 
 RUN set -eux; \
     if [ -n "$HF_VERSION" ]; then \
