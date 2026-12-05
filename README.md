@@ -285,7 +285,10 @@ Python (managed by mise)
 Ruby / Bundler (managed by mise)
 Node.js / npm (managed by mise)
 Rust / Cargo (managed by mise, including rustfmt, Clippy, rust-analyzer, and rust-src)
+Go (optional, managed by mise, including gofmt and go vet)
+Swift (optional, managed by mise, including swift-format)
 .NET SDK / C# (optional, managed by mise)
+Terraform (optional, managed by mise)
 Dart (optional, managed by mise)
 Flutter (optional, managed by mise)
 Jamf CLI (optional)
@@ -296,9 +299,9 @@ PowerShell
 shfmt (Bash and POSIX shell)
 Ruff (Python)
 Standard Ruby
-Prettier (JavaScript, TypeScript, JSON, YAML, and Markdown)
+ESLint and Prettier (JavaScript, TypeScript, JSON, YAML, and Markdown)
 PSScriptAnalyzer / Invoke-Formatter (PowerShell)
-clang-format (C and C++)
+clang-format and clang-tidy (C and C++)
 cmake-format
 
 git

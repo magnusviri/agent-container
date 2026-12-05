@@ -81,6 +81,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     shellcheck \
     shfmt \
     clang-format \
+    clang-tidy \
     sqlite3 \
     tesseract-ocr \
     rsync \
@@ -204,19 +205,19 @@ RUN set -eux; \
     fi; \
     if [ -n "$NODE_VERSION" ]; then node --version; fi; \
     if [ -n "$RUST_VERSION" ]; then \
-        mise exec "rust@$RUST_VERSION" -- rustup component add rust-analyzer rust-src; \
+        mise exec "rust@$RUST_VERSION" -- rustup component add clippy rustfmt rust-analyzer rust-src; \
         mise exec "rust@$RUST_VERSION" -- rustc --version; \
         mise exec "rust@$RUST_VERSION" -- cargo --version; \
         mise exec "rust@$RUST_VERSION" -- rustfmt --version; \
         mise exec "rust@$RUST_VERSION" -- cargo clippy --version; \
         mise exec "rust@$RUST_VERSION" -- rust-analyzer --version; \
     fi; \
-    if [ -n "$GO_VERSION" ]; then go version; fi; \
-    if [ -n "$SWIFT_VERSION" ]; then swift --version; fi; \
-    if [ -n "$DOTNET_VERSION" ]; then dotnet --version; fi; \
-    if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; fi; \
-    if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart --version; fi; \
-    if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter --version; fi; \
+    if [ -n "$GO_VERSION" ]; then go version; gofmt -h >/dev/null 2>&1; go vet -h >/dev/null 2>&1; fi; \
+    if [ -n "$SWIFT_VERSION" ]; then swift --version; swift-format --version; fi; \
+    if [ -n "$DOTNET_VERSION" ]; then dotnet --version; dotnet format --version; fi; \
+    if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; terraform fmt -help >/dev/null; terraform validate -help >/dev/null; fi; \
+    if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart --version; mise exec "dart@$DART_VERSION" -- dart format --help >/dev/null; mise exec "dart@$DART_VERSION" -- dart analyze --help >/dev/null; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter --version; mise exec "flutter@$FLUTTER_VERSION" -- flutter analyze --help >/dev/null; fi; \
     mise reshim
 
 RUN set -eux; \
@@ -257,7 +258,7 @@ RUN set -eux; \
 
 RUN set -eux; \
     if [ -n "$NODE_VERSION" ]; then \
-        npm install --global prettier; \
+        npm install --global eslint prettier; \
         if [ -n "$CLAUDE_CODE_VERSION" ]; then npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"; fi; \
         if [ -n "$CODEX_VERSION" ]; then npm install --global "@openai/codex@$CODEX_VERSION"; fi; \
         if [ -n "$OPENCODE_VERSION" ]; then npm install --global "opencode-ai@$OPENCODE_VERSION"; fi; \
@@ -406,19 +407,10 @@ RUN set -eux; \
     unset BUNDLER_VERSION; \
     test -x /usr/sbin/chpasswd; \
     agent-config-audit >/dev/null; \
-    python --version; \
-    pip --version; \
-    ruby --version; \
-    gem --version; \
-    bundle --version; \
-    node --version; \
-    npm --version; \
-    rustc --version; \
-    cargo --version; \
-    rustup --version; \
-    rustfmt --version; \
-    cargo clippy --version; \
-    rust-analyzer --version; \
+    if [ -n "$PYTHON_VERSION" ]; then python --version; pip --version; ruff --version; fi; \
+    if [ -n "$RUBY_VERSION" ]; then ruby --version; gem --version; command -v bundle >/dev/null && bundle --version; standardrb --version; fi; \
+    if [ -n "$NODE_VERSION" ]; then node --version; npm --version; eslint --version; prettier --version; fi; \
+    if [ -n "$RUST_VERSION" ]; then rustc --version; cargo --version; rustup --version; rustfmt --version; cargo clippy --version; rust-analyzer --version; fi; \
     git --version; \
     gh --version; \
     docker --version; \
@@ -437,9 +429,7 @@ RUN set -eux; \
     shellcheck --version; \
     shfmt --version; \
     clang-format --version; \
-    ruff --version; \
-    standardrb --version; \
-    prettier --version; \
+    clang-tidy --version; \
     pwsh -NoLogo -NoProfile -Command \
         "Import-Module PSScriptAnalyzer -ErrorAction Stop; Get-Command Invoke-Formatter -ErrorAction Stop | Out-Null; (Get-Module PSScriptAnalyzer).Version.ToString()"; \
     strace --version; \
@@ -453,8 +443,12 @@ RUN set -eux; \
     if [ -n "$AIDER_VERSION" ]; then aider --version; fi; \
     if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then agy --version; fi; \
     if [ -n "$CURSOR_AGENT_VERSION" ]; then cursor-agent --version; fi; \
-    if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart --version; fi; \
-    if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter --version; fi; \
+    if [ -n "$GO_VERSION" ]; then gofmt -h >/dev/null 2>&1; go vet -h >/dev/null 2>&1; fi; \
+    if [ -n "$SWIFT_VERSION" ]; then swift-format --version; fi; \
+    if [ -n "$DOTNET_VERSION" ]; then dotnet format --version; fi; \
+    if [ -n "$TERRAFORM_VERSION" ]; then terraform fmt -help >/dev/null; terraform validate -help >/dev/null; fi; \
+    if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart format --help >/dev/null; mise exec "dart@$DART_VERSION" -- dart analyze --help >/dev/null; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter analyze --help >/dev/null; fi; \
     ralph --help; \
     uv --version
 
