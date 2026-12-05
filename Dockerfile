@@ -191,9 +191,10 @@ RUN set -eux; \
 RUN set -eux; \
     if [ -n "$JAMF_CLI_VERSION" ]; then \
         if [ "$JAMF_CLI_VERSION" = "latest" ]; then \
-            jamf_cli_tag="$(curl -fsSL https://api.github.com/repos/Jamf-Concepts/jamf-cli/releases/latest | jq -r '.tag_name')"; \
+            jamf_cli_tag="$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Jamf-Concepts/jamf-cli/releases/latest)"; \
+            jamf_cli_tag="${jamf_cli_tag##*/}"; \
         else \
-            jamf_cli_tag="$JAMF_CLI_VERSION"; \
+            jamf_cli_tag="v${JAMF_CLI_VERSION#v}"; \
         fi; \
         jamf_cli_version="${jamf_cli_tag#v}"; \
         case "$(dpkg --print-architecture)" in \
