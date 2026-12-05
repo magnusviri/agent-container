@@ -202,8 +202,8 @@ RUN set -eux; \
     if [ -n "$SWIFT_VERSION" ]; then swift --version; fi; \
     if [ -n "$DOTNET_VERSION" ]; then dotnet --version; fi; \
     if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; fi; \
-    if [ -n "$DART_VERSION" ]; then dart --version; fi; \
-    if [ -n "$FLUTTER_VERSION" ]; then flutter --version; fi; \
+    if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart --version; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter --version; fi; \
     mise reshim
 
 RUN set -eux; \
@@ -422,8 +422,8 @@ RUN set -eux; \
     if [ -n "$AIDER_VERSION" ]; then aider --version; fi; \
     if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then agy --version; fi; \
     if [ -n "$CURSOR_AGENT_VERSION" ]; then cursor-agent --version; fi; \
-    if [ -n "$DART_VERSION" ]; then dart --version; fi; \
-    if [ -n "$FLUTTER_VERSION" ]; then flutter --version; fi; \
+    if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart --version; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter --version; fi; \
     ralph --help; \
     uv --version
 
