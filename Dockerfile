@@ -131,6 +131,8 @@ ARG GO_VERSION=
 ARG SWIFT_VERSION=
 ARG DOTNET_VERSION=
 ARG TERRAFORM_VERSION=
+ARG DART_VERSION=
+ARG FLUTTER_VERSION=
 ARG JAMF_CLI_VERSION=
 ARG HF_VERSION=latest
 ARG BUNDLER_VERSION=latest
@@ -150,6 +152,8 @@ ENV PYTHON_VERSION=${PYTHON_VERSION} \
     SWIFT_VERSION=${SWIFT_VERSION} \
     DOTNET_VERSION=${DOTNET_VERSION} \
     TERRAFORM_VERSION=${TERRAFORM_VERSION} \
+    DART_VERSION=${DART_VERSION} \
+    FLUTTER_VERSION=${FLUTTER_VERSION} \
     JAMF_CLI_VERSION=${JAMF_CLI_VERSION} \
     HF_VERSION=${HF_VERSION} \
     CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION} \
@@ -173,6 +177,8 @@ RUN set -eux; \
     if [ -n "$SWIFT_VERSION" ]; then mise install --system "swift@$SWIFT_VERSION" && mise use -g "swift@$SWIFT_VERSION"; fi; \
     if [ -n "$DOTNET_VERSION" ]; then mise install --system "dotnet@$DOTNET_VERSION" && mise use -g "dotnet@$DOTNET_VERSION"; fi; \
     if [ -n "$TERRAFORM_VERSION" ]; then mise install --system "terraform@$TERRAFORM_VERSION" && mise use -g "terraform@$TERRAFORM_VERSION"; fi; \
+    if [ -n "$DART_VERSION" ]; then mise install --system "dart@$DART_VERSION" && mise use -g "dart@$DART_VERSION"; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then mise install --system "flutter@$FLUTTER_VERSION" && mise use -g "flutter@$FLUTTER_VERSION"; fi; \
     mise reshim; \
     if [ -n "$PYTHON_VERSION" ]; then \
         python --version; \
@@ -196,6 +202,8 @@ RUN set -eux; \
     if [ -n "$SWIFT_VERSION" ]; then swift --version; fi; \
     if [ -n "$DOTNET_VERSION" ]; then dotnet --version; fi; \
     if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; fi; \
+    if [ -n "$DART_VERSION" ]; then dart --version; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then flutter --version; fi; \
     mise reshim
 
 RUN set -eux; \
@@ -414,6 +422,8 @@ RUN set -eux; \
     if [ -n "$AIDER_VERSION" ]; then aider --version; fi; \
     if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then agy --version; fi; \
     if [ -n "$CURSOR_AGENT_VERSION" ]; then cursor-agent --version; fi; \
+    if [ -n "$DART_VERSION" ]; then dart --version; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then flutter --version; fi; \
     ralph --help; \
     uv --version
 

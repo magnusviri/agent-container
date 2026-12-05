@@ -271,6 +271,8 @@ Python (managed by mise)
 Ruby / Bundler (managed by mise)
 Node.js / npm (managed by mise)
 .NET SDK / C# (optional, managed by mise)
+Dart (optional, managed by mise)
+Flutter (optional, managed by mise)
 Jamf CLI (optional)
 uv
 hf (Hugging Face CLI)
@@ -983,17 +985,18 @@ the launcher will ask you to run `agent delete` before it starts one of them.
 
 The Dockerfile installs the latest version of each configurable language runtime,
 coding agent, and the Hugging Face `hf` CLI by default. Language runtimes, Go,
-Swift, .NET, and Terraform are installed with `mise`; `hf` is installed with `uv`;
-and [Jamf CLI](https://github.com/Jamf-Concepts/jamf-cli/releases) is installed
-from its GitHub releases.
+Swift, .NET, Terraform, Dart, and Flutter are installed with `mise`; `hf` is
+installed with `uv`; and [Jamf CLI](https://github.com/Jamf-Concepts/jamf-cli/releases)
+is installed from its GitHub releases.
 Every tool setting accepts an exact version, `latest`, or an empty value. An
-empty value omits that tool from the image. Go, Swift, .NET, and Terraform are
-omitted by default; set `GO_VERSION`, `SWIFT_VERSION`, `DOTNET_VERSION`, or
-`TERRAFORM_VERSION` to an exact version or `latest` to install it. Jamf CLI is
-also omitted by default; set `JAMF_CLI_VERSION` to an exact version or `latest`
-to install it. Debian remains a required base image and
-continues to use its configured image tag. You do not need a `versions.env` file
-unless you want to pin, update, or omit one or more tools.
+empty value omits that tool from the image. Go, Swift, .NET, Terraform, Dart,
+and Flutter are omitted by default; set `GO_VERSION`, `SWIFT_VERSION`,
+`DOTNET_VERSION`, `TERRAFORM_VERSION`, `DART_VERSION`, or `FLUTTER_VERSION` to
+an exact version or `latest` to install it. Jamf CLI is also omitted by default;
+set `JAMF_CLI_VERSION` to an exact version or `latest` to install it. Debian
+remains a required base image and continues to use its configured image tag. You
+do not need a `versions.env` file unless you want to pin, update, or omit one or
+more tools.
 
 This project is intended to make it easy to tailor and build an agent image
 locally for your own environment. It is not intended to produce Docker images
@@ -1026,14 +1029,16 @@ Or omit a tool entirely:
 OPENCODE_VERSION=
 ```
 
-To install Go, Swift, .NET, or Terraform, set its version explicitly or request the
-latest release:
+To install Go, Swift, .NET, Terraform, Dart, or Flutter, set its version
+explicitly or request the latest release:
 
 ```dotenv
 GO_VERSION=latest
 SWIFT_VERSION=latest
 DOTNET_VERSION=latest
 TERRAFORM_VERSION=latest
+DART_VERSION=latest
+FLUTTER_VERSION=latest
 JAMF_CLI_VERSION=latest
 ```
 
