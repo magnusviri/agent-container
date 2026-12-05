@@ -335,6 +335,13 @@ opencode() {
     done
     command opencode --dangerously-skip-permissions "$@"
 }
+
+# Load optional workspace-specific interactive shell configuration after the
+# default wrappers so users can replace them with aliases. This executes as the
+# unprivileged shell user, never in the root entrypoint.
+if [[ -f /workspace/.agentrc ]]; then
+    source /workspace/.agentrc
+fi
 EOF
 
 RUN mkdir -p \

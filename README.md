@@ -162,6 +162,9 @@ The same default applies inside the container. Interactive container shells
 define a `codex` wrapper, so typing `codex` in a shell behaves like
 `agent codex`. Passing an explicit `--sandbox` option still overrides that
 default. Use `command codex` if you deliberately need Codex's managed daemon.
+To make a different command the workspace default, override the `codex`
+function in `/workspace/.agentrc`; see
+[Customizing agent functions](#customizing-agent-functions).
 
 When Codex requires browser authentication, start it with
 `agent --forward-port 1455 codex`. See
@@ -186,7 +189,9 @@ and runs Claude Code as the unprivileged `agent` user, so the flag is accepted.
 The container shell applies the same default. Interactive container shells
 define a `claude` wrapper, so typing `claude` in a shell behaves like
 `agent claude`. Passing an explicit `--permission-mode` option still overrides
-it.
+it. To make a different command the workspace default, override the `claude`
+function in `/workspace/.agentrc`; see
+[Customizing agent functions](#customizing-agent-functions).
 
 ### OpenCode
 
@@ -202,7 +207,29 @@ to override this default.
 The same default applies inside the container. Interactive container shells
 define an `opencode` wrapper, so typing `opencode` in a shell behaves like
 `agent opencode`. Passing an explicit `--auto`, `--yolo`, or
-`--dangerously-skip-permissions` option still overrides it.
+`--dangerously-skip-permissions` option still overrides it. To make a different
+command the workspace default, override the `opencode` function in
+`/workspace/.agentrc`; see
+[Customizing agent functions](#customizing-agent-functions).
+
+### Customizing agent functions
+
+The interactive `codex`, `claude`, and `opencode` functions deliberately use
+the container's full-access defaults. They are defined in `/etc/bash.bashrc`.
+If a workspace needs a different command by default, edit
+`/workspace/.agentrc` and override the relevant function there. For example,
+to run Codex with its workspace-write sandbox by default:
+
+```bash
+# /workspace/.agentrc
+codex() {
+    command codex --sandbox workspace-write --no-daemon "$@"
+}
+```
+
+Use `command codex`, `command claude`, or `command opencode` in an overriding
+function to invoke the underlying CLI instead of recursively invoking the
+default function.
 
 ### Generic shell
 
@@ -408,26 +435,25 @@ pwd -P
 
 and labels the Docker container accordingly.
 
-### Workspace startup file
+### Workspace shell configuration
 
-To initialize a workspace every time its container starts, add a Bash script
-named `.agentrc` at the root of that workspace. The entrypoint runs it
-as the unprivileged `agent` user after mounting `/workspace` and before it
-starts the requested shell or coding agent. The file does not need to be
-executable.
+To customize interactive Bash sessions for a workspace, add a Bash script
+named `.agentrc` at the root of that workspace. The image's global Bash
+configuration (`/etc/bash.bashrc`) sources it after defining the default
+`codex`, `claude`, and `opencode` functions, so workspace functions can
+override those defaults. The file does not need to be executable.
 
 ```bash
 # .agentrc
-npm install
-git config --global user.name "Example Developer"
+codex() {
+    command codex --sandbox workspace-write --no-daemon "$@"
+}
 ```
 
-The startup file runs when Docker starts or restarts the workspace container;
-it does not run again for `agent exec` commands or additional terminals attached
-to an already-running container. A non-zero exit status stops container startup,
-so initialization failures are visible immediately. Because the file is run as
-a separate Bash process, use it for setup actions rather than shell aliases or
-environment variables intended for an interactive shell.
+The file is sourced each time an interactive Bash shell opens. It is not run
+for `agent exec` commands or when the entrypoint directly starts a coding
+agent, so use it for shell configuration rather than one-time initialization.
+An error in the file is reported by the interactive shell.
 
 ## Running commands in a container
 

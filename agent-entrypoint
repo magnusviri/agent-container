@@ -2,7 +2,6 @@
 set -euo pipefail
 
 AGENT_USER=agent
-WORKSPACE_STARTUP_FILE=/workspace/.agentrc
 
 # The coding CLIs are installed through mise.  Docker callers and managed
 # agent runners can supply their own PATH, which replaces the image ENV rather
@@ -12,14 +11,6 @@ export PATH="/usr/local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbi
 
 if ! AGENT_USER="$AGENT_USER" /usr/local/bin/agent-config-audit; then
   echo "Warning: unable to audit external configuration paths." >&2
-fi
-
-# A workspace can opt into per-container initialization without requiring a
-# custom image. Run it as the unprivileged workspace user, rather than sourcing
-# host-provided code into this root entrypoint.
-if [[ -f "$WORKSPACE_STARTUP_FILE" ]]; then
-  echo "Running workspace startup file: $WORKSPACE_STARTUP_FILE"
-  gosu "$AGENT_USER" bash "$WORKSPACE_STARTUP_FILE"
 fi
 
 if [[ "${AGENT_SSH_ENABLED:-0}" == 1 ]]; then
