@@ -234,6 +234,11 @@ The image provides a consistent toolchain for coding agents, including:
 Claude Code
 OpenAI Codex
 OpenCode
+Gemini CLI
+GitHub Copilot CLI
+Antigravity CLI
+Cursor Agent CLI
+Aider
 
 Python (managed by mise)
 Ruby / Bundler (managed by mise)

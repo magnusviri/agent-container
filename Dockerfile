@@ -137,6 +137,11 @@ ARG BUNDLER_VERSION=latest
 ARG CLAUDE_CODE_VERSION=latest
 ARG CODEX_VERSION=latest
 ARG OPENCODE_VERSION=latest
+ARG GEMINI_CLI_VERSION=latest
+ARG COPILOT_CLI_VERSION=latest
+ARG AIDER_VERSION=latest
+ARG ANTIGRAVITY_CLI_VERSION=latest
+ARG CURSOR_AGENT_VERSION=latest
 
 ENV PYTHON_VERSION=${PYTHON_VERSION} \
     RUBY_VERSION=${RUBY_VERSION} \
@@ -149,7 +154,12 @@ ENV PYTHON_VERSION=${PYTHON_VERSION} \
     HF_VERSION=${HF_VERSION} \
     CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION} \
     CODEX_VERSION=${CODEX_VERSION} \
-    OPENCODE_VERSION=${OPENCODE_VERSION}
+    OPENCODE_VERSION=${OPENCODE_VERSION} \
+    GEMINI_CLI_VERSION=${GEMINI_CLI_VERSION} \
+    COPILOT_CLI_VERSION=${COPILOT_CLI_VERSION} \
+    AIDER_VERSION=${AIDER_VERSION} \
+    ANTIGRAVITY_CLI_VERSION=${ANTIGRAVITY_CLI_VERSION} \
+    CURSOR_AGENT_VERSION=${CURSOR_AGENT_VERSION}
 
 # RubyGems treats BUNDLER_VERSION as an exact version selector. Keep the build
 # setting out of its environment so the special "latest" value is safe.
@@ -218,11 +228,37 @@ RUN set -eux; \
     fi
 
 RUN set -eux; \
+    if [ -n "$AIDER_VERSION" ]; then \
+        if [ "$AIDER_VERSION" = "latest" ]; then aider_package="aider-chat"; else aider_package="aider-chat==$AIDER_VERSION"; fi; \
+        UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python 3.12 "$aider_package"; \
+        aider --version; \
+    fi
+
+RUN set -eux; \
     if [ -n "$NODE_VERSION" ]; then \
         npm install --global prettier; \
         if [ -n "$CLAUDE_CODE_VERSION" ]; then npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"; fi; \
         if [ -n "$CODEX_VERSION" ]; then npm install --global "@openai/codex@$CODEX_VERSION"; fi; \
         if [ -n "$OPENCODE_VERSION" ]; then npm install --global "opencode-ai@$OPENCODE_VERSION"; fi; \
+        if [ -n "$GEMINI_CLI_VERSION" ]; then npm install --global "@google/gemini-cli@$GEMINI_CLI_VERSION"; fi; \
+        if [ -n "$COPILOT_CLI_VERSION" ]; then npm install --global "@github/copilot@$COPILOT_CLI_VERSION"; fi; \
+    fi
+
+# Antigravity and Cursor distribute their CLIs through vendor installers rather
+# than a versioned package registry. Their installers currently provide latest
+# only; an empty build argument skips the respective installation.
+RUN set -eux; \
+    if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then \
+        test "$ANTIGRAVITY_CLI_VERSION" = "latest"; \
+        curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/install-antigravity-cli.sh; \
+        HOME=/home/agent bash /tmp/install-antigravity-cli.sh; \
+        rm -f /tmp/install-antigravity-cli.sh; \
+    fi; \
+    if [ -n "$CURSOR_AGENT_VERSION" ]; then \
+        test "$CURSOR_AGENT_VERSION" = "latest"; \
+        curl -fsSL https://cursor.com/install -o /tmp/install-cursor-agent.sh; \
+        HOME=/home/agent bash /tmp/install-cursor-agent.sh; \
+        rm -f /tmp/install-cursor-agent.sh; \
     fi
 
 # Keep the coding CLIs reachable when an outer agent supplies a PATH without
@@ -234,6 +270,15 @@ RUN set -eux; \
         if [ -n "$CLAUDE_CODE_VERSION" ]; then ln -sf "$(mise which claude)" /usr/local/bin/claude; fi; \
         if [ -n "$CODEX_VERSION" ]; then ln -sf "$(mise which codex)" /usr/local/bin/codex; fi; \
         if [ -n "$OPENCODE_VERSION" ]; then ln -sf "$(mise which opencode)" /usr/local/bin/opencode; fi; \
+        if [ -n "$GEMINI_CLI_VERSION" ]; then ln -sf "$(mise which gemini)" /usr/local/bin/gemini; fi; \
+        if [ -n "$COPILOT_CLI_VERSION" ]; then ln -sf "$(mise which copilot)" /usr/local/bin/copilot; fi; \
+    fi
+
+RUN set -eux; \
+    if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then ln -sf /home/agent/.local/bin/agy /usr/local/bin/agy; fi; \
+    if [ -n "$CURSOR_AGENT_VERSION" ]; then \
+        ln -sf /home/agent/.local/bin/agent /usr/local/bin/agent; \
+        ln -sf /home/agent/.local/bin/cursor-agent /usr/local/bin/cursor-agent; \
     fi
 
 # Make `codex`, `claude`, and `opencode` inside an interactive container shell
@@ -357,6 +402,11 @@ RUN set -eux; \
     claude --version; \
     codex --version; \
     opencode --version; \
+    if [ -n "$GEMINI_CLI_VERSION" ]; then gemini --version; fi; \
+    if [ -n "$COPILOT_CLI_VERSION" ]; then copilot --version; fi; \
+    if [ -n "$AIDER_VERSION" ]; then aider --version; fi; \
+    if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then agy --version; fi; \
+    if [ -n "$CURSOR_AGENT_VERSION" ]; then cursor-agent --version; fi; \
     ralph --help; \
     uv --version
 
