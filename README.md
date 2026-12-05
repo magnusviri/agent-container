@@ -364,14 +364,14 @@ The project version is stored in [`VERSION`](VERSION). For the current release,
 the default image name is:
 
 ```text
-agent-container:0.1.3
+agent-container:0.1.4
 ```
 
 When starting a container, the launcher prints its OCI image version. This is
 also shown when a stopped workspace container is restarted.
 
 `agent build` tags each default build with both the immutable release tag
-(`agent-container:0.1.3`) and the moving convenience tag
+(`agent-container:0.1.4`) and the moving convenience tag
 (`agent-container:latest`). The launcher uses the release tag by default, so a
 newly published `latest` image does not change the image used by an existing
 checkout. Set `AI_AGENT_IMAGE` to use a custom image name or tag; custom image
@@ -541,7 +541,7 @@ Example output for a normal shell (no ports published):
 Agent container is running:
   ID:       9f4723ab921d
   Name:     agent-project-a-f359abc71234
-  Image:    agent-container:0.1.3
+  Image:    agent-container:0.1.4
   Status:   Up 12 minutes
   Ports:
 ```
@@ -562,8 +562,8 @@ agent list
 Example output:
 
 ```text
-ID: 9f4723ab921d	Name: agent-project-a-f359abc71234	Image: agent-container:0.1.3	Status: Up 12 minutes	Ports: 127.0.0.1:2222->22/tcp	PWD: /home/me/project-a
-ID: 1a2b3c4d5e6f	Name: agent-project-b-7f8e9d012345	Image: agent-container:0.1.3	Status: Up 3 minutes	Ports:	PWD: /home/me/project-b
+ID: 9f4723ab921d	Name: agent-project-a-f359abc71234	Image: agent-container:0.1.4	Status: Up 12 minutes	Ports: 127.0.0.1:2222->22/tcp	PWD: /home/me/project-a
+ID: 1a2b3c4d5e6f	Name: agent-project-b-7f8e9d012345	Image: agent-container:0.1.4	Status: Up 3 minutes	Ports:	PWD: /home/me/project-b
 ```
 
 ## Stopping a container
@@ -1351,10 +1351,10 @@ directly:
 # workspace:      /home/me/project
 # container name: agent-project-63d66b2564f5
 # hostname:       project-63d66b2564f5
-# image:          agent-container:0.1.3
+# image:          agent-container:0.1.4
 # requested ports: 3000
 Port:  3000 -> container:3000
-+ docker run --interactive --tty --init --name agent-project-63d66b2564f5 --hostname project-63d66b2564f5 ... --publish 3000:3000 agent-container:0.1.3 claude
++ docker run --interactive --tty --init --name agent-project-63d66b2564f5 --hostname project-63d66b2564f5 ... --publish 3000:3000 agent-container:0.1.4 claude
 ```
 
 This is the quickest way to confirm which `--publish` flags reached
@@ -1388,7 +1388,7 @@ Controls the Docker image.
 Default (using the version in `VERSION`):
 
 ```text
-agent-container:0.1.3
+agent-container:0.1.4
 ```
 
 Example:
