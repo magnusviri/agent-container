@@ -87,6 +87,7 @@ VERBOSE="${AI_AGENT_VERBOSE:-0}"
 CREDENTIALS_DIR=""
 CREDENTIALS_READ_ONLY=0
 CREDENTIALS_REQUESTED=0
+LIMIT_EGRESS_TO_HOST_PORTS=""
 
 # -----------------------------------------------------------------------------
 # Verbose logging
@@ -283,6 +284,17 @@ Options:
       The launcher starts sshd, publishes its SSH port on 127.0.0.1, and prints
       the ssh command to run on your computer. The forwarded service ports are
       carried inside the SSH connection and are not published by Docker.
+
+  --limit-egress-to-host-port PORT[,PORT...]
+      Restrict container egress to host.docker.internal on the specified TCP
+      and UDP port or comma-separated ports. All other outbound traffic is
+      blocked, including DNS and internet access.
+
+      This only applies when creating a container. To change it, delete the
+      existing container first.
+
+      Example:
+        agent --limit-egress-to-host-port 3000,8080 codex
 
   --credentials DIR
       Share credentials from a home-style profile directory, read-write.
@@ -906,6 +918,25 @@ credentials_require_new_container() {
     exit 1
 }
 
+egress_limit_requires_new_container() {
+    echo "The egress limit can only be configured when creating a container." >&2
+    echo "Delete the existing workspace container, then relaunch with:" >&2
+    echo "  agent delete" >&2
+    echo "  agent --limit-egress-to-host-port PORT[,PORT...] [command...]" >&2
+    exit 1
+}
+
+egress_limit_is_configured() {
+    local container="$1"
+    local configured_ports
+
+    configured_ports="$(run_docker inspect --format \
+        '{{index .Config.Labels "agent-limit-egress-to-host-ports"}}' \
+        "$container")"
+
+    [[ "$configured_ports" == "$LIMIT_EGRESS_TO_HOST_PORTS" ]]
+}
+
 # -----------------------------------------------------------------------------
 # Parse arguments
 # -----------------------------------------------------------------------------
@@ -939,6 +970,46 @@ while [[ $# -gt 0 ]]; do
             }
 
             FORWARD_PORTS+=("$2")
+            shift 2
+            ;;
+
+        --limit-egress-to-host-port)
+            [[ $# -ge 2 ]] || {
+                echo "Missing value for --limit-egress-to-host-port" >&2
+                exit 1
+            }
+
+            [[ -z "$LIMIT_EGRESS_TO_HOST_PORTS" ]] || {
+                echo "Specify --limit-egress-to-host-port only once." >&2
+                exit 1
+            }
+
+            if [[ ! "$2" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+                echo "Invalid --limit-egress-to-host-port value: $2" >&2
+                echo "Expected one or more comma-separated ports between 1 and 65535." >&2
+                exit 1
+            fi
+
+            IFS=',' read -r -a EGRESS_PORTS <<< "$2"
+            for egress_port in "${EGRESS_PORTS[@]}"; do
+                if (( 10#$egress_port < 1 || 10#$egress_port > 65535 )); then
+                    echo "Invalid --limit-egress-to-host-port value: $2" >&2
+                    echo "Expected one or more comma-separated ports between 1 and 65535." >&2
+                    exit 1
+                fi
+
+                egress_port="$((10#$egress_port))"
+                if [[ ",$LIMIT_EGRESS_TO_HOST_PORTS," == *",$egress_port,"* ]]; then
+                    echo "Duplicate --limit-egress-to-host-port value: $egress_port" >&2
+                    exit 1
+                fi
+
+                if [[ -n "$LIMIT_EGRESS_TO_HOST_PORTS" ]]; then
+                    LIMIT_EGRESS_TO_HOST_PORTS+=","
+                fi
+                LIMIT_EGRESS_TO_HOST_PORTS+="$egress_port"
+            done
+
             shift 2
             ;;
 
@@ -1023,6 +1094,11 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
             if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
                 echo "Credential options cannot be used with 'agent ${COMMAND[0]}'." >&2
                 echo "They only apply when creating a new container." >&2
+                exit 1
+            fi
+            if [[ -n "$LIMIT_EGRESS_TO_HOST_PORTS" ]]; then
+                echo "The egress limit cannot be used with 'agent ${COMMAND[0]}'." >&2
+                echo "It only applies when creating a new container." >&2
                 exit 1
             fi
             ;;
@@ -1263,6 +1339,11 @@ if [[ ${#COMMAND[@]} -eq 0 ]]; then
             credentials_require_new_container
         fi
 
+        if [[ -n "$LIMIT_EGRESS_TO_HOST_PORTS" ]] \
+            && ! egress_limit_is_configured "$RUNNING_CONTAINER"; then
+            egress_limit_requires_new_container
+        fi
+
         if [[ ${#EXTRA_PORTS[@]} -gt 0 ]] \
             && ! requested_ports_are_configured "$RUNNING_CONTAINER"; then
             ports_require_new_container
@@ -1307,6 +1388,11 @@ RUNNING_CONTAINER="$(find_running_container)"
 if [[ -n "$RUNNING_CONTAINER" ]]; then
     if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
         credentials_require_new_container
+    fi
+
+    if [[ -n "$LIMIT_EGRESS_TO_HOST_PORTS" ]] \
+        && ! egress_limit_is_configured "$RUNNING_CONTAINER"; then
+        egress_limit_requires_new_container
     fi
 
     echo "An agent container is already running for this workspace:"
@@ -1400,6 +1486,11 @@ if [[ -n "$EXISTING_CONTAINER" ]]; then
 
     if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
         credentials_require_new_container
+    fi
+
+    if [[ -n "$LIMIT_EGRESS_TO_HOST_PORTS" ]] \
+        && ! egress_limit_is_configured "$EXISTING_CONTAINER"; then
+        egress_limit_requires_new_container
     fi
 
     if [[ ${#EXTRA_PORTS[@]} -gt 0 ]] \
@@ -1586,6 +1677,35 @@ RUN_ARGS=(
     --volume "$AGENT_HOME/.local/share/opencode:/home/agent/.local/share/opencode"
 )
 
+ENTRYPOINT_ARGS=()
+if [[ -n "$LIMIT_EGRESS_TO_HOST_PORTS" ]]; then
+    # shellcheck disable=SC2016 # This is a literal script evaluated in the container.
+    EGRESS_LIMIT_ENTRYPOINT='set -euo pipefail
+host_ip="$(getent ahostsv4 host.docker.internal | awk '\''NR == 1 { print $1 }'\'')"
+if [[ -z "$host_ip" ]]; then
+    echo "Unable to resolve host.docker.internal for the egress limit." >&2
+    exit 1
+fi
+iptables -P OUTPUT DROP
+iptables -A OUTPUT -o lo -j ACCEPT
+ip6tables -P OUTPUT DROP
+ip6tables -A OUTPUT -o lo -j ACCEPT
+IFS="," read -r -a ports <<< "$AGENT_LIMIT_EGRESS_TO_HOST_PORTS"
+for port in "${ports[@]}"; do
+    iptables -A OUTPUT -d "$host_ip" -p tcp --dport "$port" -j ACCEPT
+    iptables -A OUTPUT -d "$host_ip" -p udp --dport "$port" -j ACCEPT
+done
+exec /usr/local/bin/agent-entrypoint "$@"'
+
+    RUN_ARGS+=(
+        --cap-add NET_ADMIN
+        --label "agent-limit-egress-to-host-ports=${LIMIT_EGRESS_TO_HOST_PORTS}"
+        --env "AGENT_LIMIT_EGRESS_TO_HOST_PORTS=${LIMIT_EGRESS_TO_HOST_PORTS}"
+        --entrypoint /bin/bash
+    )
+    ENTRYPOINT_ARGS=(-ceu "$EGRESS_LIMIT_ENTRYPOINT" agent-egress-entrypoint)
+fi
+
 RUN_ARGS+=("${CREDENTIAL_MOUNT_ARGS[@]}")
 
 if [[ "$ENABLE_SSH" == 1 ]]; then
@@ -1651,6 +1771,7 @@ if (( ${#COMMAND[@]} > 0 )); then
         "${PORT_ARGS[@]}" \
         "${DOCKER_ARGS[@]}" \
         "$IMAGE" \
+        "${ENTRYPOINT_ARGS[@]}" \
         "${COMMAND[@]}"
     exit $?
 else
@@ -1658,6 +1779,7 @@ else
         "${RUN_ARGS[@]}" \
         "${PORT_ARGS[@]}" \
         "${DOCKER_ARGS[@]}" \
-        "$IMAGE"
+        "$IMAGE" \
+        "${ENTRYPOINT_ARGS[@]}"
     exit $?
 fi

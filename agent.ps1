@@ -163,6 +163,17 @@ Options:
       the ssh command to run on your computer. The forwarded service ports are
       carried inside the SSH connection and are not published by Docker.
 
+  --limit-egress-to-host-port PORT[,PORT...]
+      Restrict container egress to host.docker.internal on the specified TCP
+      and UDP port or comma-separated ports. All other outbound traffic is
+      blocked, including DNS and internet access.
+
+      This only applies when creating a container. To change it, delete the
+      existing container first.
+
+      Example:
+        agent --limit-egress-to-host-port 3000,8080 codex
+
   --credentials DIR
       Share credentials from a home-style profile directory, read-write.
 
@@ -376,6 +387,24 @@ function Throw-ForwardsRequireNewContainer {
 
 function Throw-PortsRequireNewContainer {
     throw "This container is already created, and its port configuration cannot be changed.`nIt does not publish:`n$(Get-RequestedPortSummary $script:MissingPorts)`n`nDelete the container and start over with the port option:`n  agent delete`n  agent -p PORT [command...]"
+}
+
+function Test-EgressLimitConfigured {
+    param(
+        [string] $Container,
+        [string] $Ports
+    )
+
+    $labelArguments = @('inspect', '--format', '{{index .Config.Labels "agent-limit-egress-to-host-ports"}}', $Container)
+    Write-CommandLog $labelArguments
+    $configured = & docker @labelArguments
+    if ($LASTEXITCODE -ne 0) { throw "Unable to inspect container $Container." }
+
+    return $configured -ceq $Ports
+}
+
+function Throw-EgressLimitRequiresNewContainer {
+    throw "The egress limit can only be configured when creating a container.`nDelete the existing workspace container, then relaunch with:`n  agent delete`n  agent --limit-egress-to-host-port PORT[,PORT...] [command...]"
 }
 
 function Write-PublishedPorts {
@@ -691,6 +720,7 @@ try {
     $CredentialsDirectory = $null
     $CredentialsReadOnly = $false
     $CredentialsRequested = $false
+    $LimitEgressToHostPorts = $null
 
     for ($index = 0; $index -lt $Arguments.Count; $index++) {
         $argument = $Arguments[$index]
@@ -706,6 +736,23 @@ try {
             '^--forward-port$' {
                 if (++$index -ge $Arguments.Count) { throw 'Missing value for --forward-port' }
                 $ForwardPorts.Add($Arguments[$index]); continue
+            }
+            '^--limit-egress-to-host-port$' {
+                if (++$index -ge $Arguments.Count) { throw 'Missing value for --limit-egress-to-host-port' }
+                if ($LimitEgressToHostPorts) { throw 'Specify --limit-egress-to-host-port only once.' }
+                $normalizedPorts = [System.Collections.Generic.List[string]]::new()
+                foreach ($portText in $Arguments[$index].Split(',')) {
+                    $port = 0
+                    if ($portText -notmatch '^\d+$' -or -not [int]::TryParse($portText, [ref] $port) -or $port -lt 1 -or $port -gt 65535) {
+                        throw "Invalid --limit-egress-to-host-port value: $($Arguments[$index]). Expected one or more comma-separated ports between 1 and 65535."
+                    }
+                    if ($normalizedPorts.Contains([string] $port)) {
+                        throw "Duplicate --limit-egress-to-host-port value: $port"
+                    }
+                    $normalizedPorts.Add([string] $port)
+                }
+                $LimitEgressToHostPorts = $normalizedPorts -join ','
+                continue
             }
             '^(-v|--verbose)$' { $script:VerboseLogging = $true; continue }
             '^--credentials(-ro)?$' {
@@ -794,6 +841,9 @@ try {
 
     if ($CredentialsRequested -and $builtIn -in @('build', 'exec', 'root', 'stop', 'delete', 'status', 'list', 'ls')) {
         throw "Credential options cannot be used with 'agent $builtIn'; they only apply when creating a container."
+    }
+    if ($LimitEgressToHostPorts -and $builtIn -in @('build', 'exec', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'init')) {
+        throw "The egress limit cannot be used with 'agent $builtIn'; it only applies when creating a new container."
     }
 
     if ($builtIn -eq 'build') {
@@ -897,6 +947,9 @@ try {
     if (-not $Command.Count -and $runningContainer) {
         Assert-CodexControlSocketIsolated $runningContainer
         if ($CredentialsRequested) { throw 'Credential mounts require a new container. Run agent stop first.' }
+        if ($LimitEgressToHostPorts -and -not (Test-EgressLimitConfigured $runningContainer $LimitEgressToHostPorts)) {
+            Throw-EgressLimitRequiresNewContainer
+        }
         if ($ExtraPorts.Count -and -not (Test-RequestedPortsConfigured $runningContainer $ExtraPorts)) {
             Throw-PortsRequireNewContainer
         }
@@ -915,6 +968,9 @@ try {
     }
 
     if ($runningContainer) {
+        if ($LimitEgressToHostPorts -and -not (Test-EgressLimitConfigured $runningContainer $LimitEgressToHostPorts)) {
+            Throw-EgressLimitRequiresNewContainer
+        }
         if ($ExtraPorts.Count -and -not (Test-RequestedPortsConfigured $runningContainer $ExtraPorts)) {
             Throw-PortsRequireNewContainer
         }
@@ -955,6 +1011,9 @@ try {
     if ($existingContainer) {
         Assert-CodexControlSocketIsolated $existingContainer
         if ($CredentialsRequested) { throw 'Credential mounts require a new container. Run agent delete first.' }
+        if ($LimitEgressToHostPorts -and -not (Test-EgressLimitConfigured $existingContainer $LimitEgressToHostPorts)) {
+            Throw-EgressLimitRequiresNewContainer
+        }
         if ($ExtraPorts.Count -and -not (Test-RequestedPortsConfigured $existingContainer $ExtraPorts)) {
             Throw-PortsRequireNewContainer
         }
@@ -1065,6 +1124,35 @@ try {
         '--volume', "$(Join-Path $script:AgentHome '.local/share/opencode'):/home/agent/.local/share/opencode"
     ) | ForEach-Object { $runArguments.Add($_) }
 
+    $entrypointArguments = [System.Collections.Generic.List[string]]::new()
+    if ($LimitEgressToHostPorts) {
+        $egressEntrypointScript = @'
+set -euo pipefail
+host_ip="$(getent ahostsv4 host.docker.internal | awk 'NR == 1 { print $1 }')"
+if [[ -z "$host_ip" ]]; then
+    echo "Unable to resolve host.docker.internal for the egress limit." >&2
+    exit 1
+fi
+iptables -P OUTPUT DROP
+iptables -A OUTPUT -o lo -j ACCEPT
+ip6tables -P OUTPUT DROP
+ip6tables -A OUTPUT -o lo -j ACCEPT
+IFS="," read -r -a ports <<< "$AGENT_LIMIT_EGRESS_TO_HOST_PORTS"
+for port in "${ports[@]}"; do
+    iptables -A OUTPUT -d "$host_ip" -p tcp --dport "$port" -j ACCEPT
+    iptables -A OUTPUT -d "$host_ip" -p udp --dport "$port" -j ACCEPT
+done
+exec /usr/local/bin/agent-entrypoint "$@"
+'@
+        @(
+            '--cap-add', 'NET_ADMIN',
+            '--label', "agent-limit-egress-to-host-ports=$LimitEgressToHostPorts",
+            '--env', "AGENT_LIMIT_EGRESS_TO_HOST_PORTS=$LimitEgressToHostPorts",
+            '--entrypoint', '/bin/bash'
+        ) | ForEach-Object { $runArguments.Add($_) }
+        @('-ceu', $egressEntrypointScript, 'agent-egress-entrypoint') | ForEach-Object { $entrypointArguments.Add($_) }
+    }
+
     # Git for Windows may check symlinks out as files containing only their
     # target. Overlay the image instruction source in that case without
     # changing the host checkout. Linux containers use the tracked symlinks to
@@ -1127,6 +1215,7 @@ try {
     $DockerRunArguments | ForEach-Object { $runArguments.Add($_) }
 
     $runArguments.Add($script:Image)
+    $entrypointArguments | ForEach-Object { $runArguments.Add($_) }
     $Command | ForEach-Object { $runArguments.Add($_) }
     Invoke-InteractiveDocker $ContainerName $runArguments.ToArray()
 }

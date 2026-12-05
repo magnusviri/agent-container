@@ -146,6 +146,20 @@ container is reused when it is running or has been kept after stopping. Docker
 port mappings and credential mounts are fixed when a container is created;
 delete the workspace container before changing either.
 
+### Limit egress to host services
+
+Use `--limit-egress-to-host-port` when the container should only connect to a
+specific service on the Docker host. Supply one or more comma-separated ports:
+
+```bash
+agent --limit-egress-to-host-port 3000,8080 codex
+```
+
+The launcher permits TCP and UDP traffic only to `host.docker.internal` on
+those ports; all other outbound traffic, including DNS and internet access, is
+blocked. This setting is fixed when the container is created, so delete the
+workspace container before changing it.
+
 ### Codex
 
 ```bash
