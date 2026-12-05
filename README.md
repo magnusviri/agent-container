@@ -408,6 +408,27 @@ pwd -P
 
 and labels the Docker container accordingly.
 
+### Workspace startup file
+
+To initialize a workspace every time its container starts, add a Bash script
+named `.agentrc` at the root of that workspace. The entrypoint runs it
+as the unprivileged `agent` user after mounting `/workspace` and before it
+starts the requested shell or coding agent. The file does not need to be
+executable.
+
+```bash
+# .agentrc
+npm install
+git config --global user.name "Example Developer"
+```
+
+The startup file runs when Docker starts or restarts the workspace container;
+it does not run again for `agent exec` commands or additional terminals attached
+to an already-running container. A non-zero exit status stops container startup,
+so initialization failures are visible immediately. Because the file is run as
+a separate Bash process, use it for setup actions rather than shell aliases or
+environment variables intended for an interactive shell.
+
 ## Running commands in a container
 
 Use:
