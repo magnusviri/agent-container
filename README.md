@@ -284,6 +284,7 @@ Aider
 Python (managed by mise)
 Ruby / Bundler (managed by mise)
 Node.js / npm (managed by mise)
+Rust / Cargo (managed by mise, including rustfmt, Clippy, rust-analyzer, and rust-src)
 .NET SDK / C# (optional, managed by mise)
 Dart (optional, managed by mise)
 Flutter (optional, managed by mise)
@@ -999,7 +1000,7 @@ the launcher will ask you to run `agent delete` before it starts one of them.
 
 The Dockerfile installs the latest version of each configurable language runtime,
 coding agent, and the Hugging Face `hf` CLI by default. Language runtimes, Go,
-Swift, .NET, Terraform, Dart, and Flutter are installed with `mise`; `hf` is
+Rust, Swift, .NET, Terraform, Dart, and Flutter are installed with `mise`; `hf` is
 installed with `uv`; and [Jamf CLI](https://github.com/Jamf-Concepts/jamf-cli/releases)
 is installed from its GitHub releases.
 Every tool setting accepts an exact version, `latest`, or an empty value. An

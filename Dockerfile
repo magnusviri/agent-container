@@ -15,7 +15,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CLAUDE_CONFIG_DIR=/home/agent/.claude \
     MISE_DATA_DIR=/usr/local/share/mise \
     MISE_CONFIG_DIR=/etc/mise \
-    PATH=/usr/local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    RUSTUP_HOME=/usr/local/share/rustup \
+    CARGO_HOME=/usr/local/share/cargo \
+    PATH=/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -127,6 +129,7 @@ RUN git config --system --add safe.directory '*' \
 ARG PYTHON_VERSION=latest
 ARG RUBY_VERSION=latest
 ARG NODE_VERSION=latest
+ARG RUST_VERSION=latest
 ARG GO_VERSION=
 ARG SWIFT_VERSION=
 ARG DOTNET_VERSION=
@@ -148,6 +151,7 @@ ARG CURSOR_AGENT_VERSION=latest
 ENV PYTHON_VERSION=${PYTHON_VERSION} \
     RUBY_VERSION=${RUBY_VERSION} \
     NODE_VERSION=${NODE_VERSION} \
+    RUST_VERSION=${RUST_VERSION} \
     GO_VERSION=${GO_VERSION} \
     SWIFT_VERSION=${SWIFT_VERSION} \
     DOTNET_VERSION=${DOTNET_VERSION} \
@@ -173,6 +177,7 @@ RUN set -eux; \
     if [ -n "$PYTHON_VERSION" ]; then mise install --system "python@$PYTHON_VERSION" && mise use -g "python@$PYTHON_VERSION"; fi; \
     if [ -n "$RUBY_VERSION" ]; then mise install --system "ruby@$RUBY_VERSION" && mise use -g "ruby@$RUBY_VERSION"; fi; \
     if [ -n "$NODE_VERSION" ]; then mise install --system "node@$NODE_VERSION" && mise use -g "node@$NODE_VERSION"; fi; \
+    if [ -n "$RUST_VERSION" ]; then mise install --system "rust@$RUST_VERSION" && mise use -g "rust@$RUST_VERSION"; fi; \
     if [ -n "$GO_VERSION" ]; then mise install --system "go@$GO_VERSION" && mise use -g "go@$GO_VERSION"; fi; \
     if [ -n "$SWIFT_VERSION" ]; then mise install --system "swift@$SWIFT_VERSION" && mise use -g "swift@$SWIFT_VERSION"; fi; \
     if [ -n "$DOTNET_VERSION" ]; then mise install --system "dotnet@$DOTNET_VERSION" && mise use -g "dotnet@$DOTNET_VERSION"; fi; \
@@ -198,6 +203,14 @@ RUN set -eux; \
         gem install standard --no-document; \
     fi; \
     if [ -n "$NODE_VERSION" ]; then node --version; fi; \
+    if [ -n "$RUST_VERSION" ]; then \
+        mise exec "rust@$RUST_VERSION" -- rustup component add rust-analyzer rust-src; \
+        mise exec "rust@$RUST_VERSION" -- rustc --version; \
+        mise exec "rust@$RUST_VERSION" -- cargo --version; \
+        mise exec "rust@$RUST_VERSION" -- rustfmt --version; \
+        mise exec "rust@$RUST_VERSION" -- cargo clippy --version; \
+        mise exec "rust@$RUST_VERSION" -- rust-analyzer --version; \
+    fi; \
     if [ -n "$GO_VERSION" ]; then go version; fi; \
     if [ -n "$SWIFT_VERSION" ]; then swift --version; fi; \
     if [ -n "$DOTNET_VERSION" ]; then dotnet --version; fi; \
@@ -283,6 +296,15 @@ RUN set -eux; \
     fi
 
 RUN set -eux; \
+    if [ -n "$RUST_VERSION" ]; then \
+        ln -sf "$(mise which cargo)" /usr/local/bin/cargo; \
+        ln -sf "$(mise which rustc)" /usr/local/bin/rustc; \
+        ln -sf "$(mise which rustfmt)" /usr/local/bin/rustfmt; \
+        ln -sf "$(mise which rust-analyzer)" /usr/local/bin/rust-analyzer; \
+        ln -sf "$(mise which rustup)" /usr/local/bin/rustup; \
+    fi
+
+RUN set -eux; \
     if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then ln -sf /home/agent/.local/bin/agy /usr/local/bin/agy; fi; \
     if [ -n "$CURSOR_AGENT_VERSION" ]; then \
         ln -sf /home/agent/.local/bin/agent /usr/local/bin/agent; \
@@ -360,10 +382,13 @@ RUN mkdir -p \
       /home/agent/.cache \
       /home/agent/.config/opencode \
       /home/agent/.local/share/opencode \
+      /usr/local/share/cargo \
+      /usr/local/share/rustup \
       /workspace \
     && printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> /home/agent/.bashrc \
     && chmod 700 /home/agent/.ssh \
     && chown -R agent:agent /home/agent \
+    && chown -R agent:agent /usr/local/share/cargo /usr/local/share/rustup \
     && chown agent:agent /workspace \
     && ssh-keygen -A \
     && printf '\nPermitRootLogin no\nPasswordAuthentication yes\n' >> /etc/ssh/sshd_config \
@@ -388,6 +413,12 @@ RUN set -eux; \
     bundle --version; \
     node --version; \
     npm --version; \
+    rustc --version; \
+    cargo --version; \
+    rustup --version; \
+    rustfmt --version; \
+    cargo clippy --version; \
+    rust-analyzer --version; \
     git --version; \
     gh --version; \
     docker --version; \
