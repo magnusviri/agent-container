@@ -435,11 +435,11 @@ RUN set -eux; \
     strace --version; \
     gdb --version; \
     ssh -V; \
-    claude --version; \
-    codex --version; \
-    opencode --version; \
-    if [ -n "$GEMINI_CLI_VERSION" ]; then gemini --version; fi; \
-    if [ -n "$COPILOT_CLI_VERSION" ]; then copilot --version; fi; \
+    if [ -n "$NODE_VERSION" ] && [ -n "$CLAUDE_CODE_VERSION" ]; then claude --version; fi; \
+    if [ -n "$NODE_VERSION" ] && [ -n "$CODEX_VERSION" ]; then codex --version; fi; \
+    if [ -n "$NODE_VERSION" ] && [ -n "$OPENCODE_VERSION" ]; then opencode --version; fi; \
+    if [ -n "$NODE_VERSION" ] && [ -n "$GEMINI_CLI_VERSION" ]; then gemini --version; fi; \
+    if [ -n "$NODE_VERSION" ] && [ -n "$COPILOT_CLI_VERSION" ]; then copilot --version; fi; \
     if [ -n "$AIDER_VERSION" ]; then aider --version; fi; \
     if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then agy --version; fi; \
     if [ -n "$CURSOR_AGENT_VERSION" ]; then cursor-agent --version; fi; \
