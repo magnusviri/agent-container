@@ -171,14 +171,15 @@ ENV PYTHON_VERSION=${PYTHON_VERSION} \
     CURSOR_AGENT_VERSION=${CURSOR_AGENT_VERSION}
 
 # RubyGems treats BUNDLER_VERSION as an exact version selector. Keep the build
-# setting out of its environment so the special "latest" value is safe.
+# setting out of its environment so the special "latest" value is safe. Rust's
+# mise plugin exposes rustc and cargo rather than a binary named `rust`.
 RUN set -eux; \
     configured_bundler_version="$BUNDLER_VERSION"; \
     unset BUNDLER_VERSION; \
     install_mise_tool() { \
         mise install --system "$1@$2"; \
         mise use -g "$1@$2"; \
-        mise which "$1" >/dev/null; \
+        if [ "$1" = rust ]; then mise which rustc >/dev/null; else mise which "$1" >/dev/null; fi; \
         rm -rf "$MISE_DATA_DIR/downloads" /root/.cache/mise; \
     }; \
     if [ -n "$PYTHON_VERSION" ]; then install_mise_tool python "$PYTHON_VERSION"; fi; \
