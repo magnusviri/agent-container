@@ -7,6 +7,7 @@ set -eo pipefail
 
 AGENT_HOME="${AI_AGENT_HOME:-$HOME/.agent-container}"
 VERSION_FILE="$AGENT_HOME/VERSION"
+VERSIONS_ENV_FILE="$AGENT_HOME/versions.env"
 
 if [[ ! -r "$VERSION_FILE" ]]; then
     echo "Project version file is missing: $VERSION_FILE" >&2
@@ -19,11 +20,17 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
     exit 1
 fi
 
-IMAGE="${AI_AGENT_IMAGE:-agent-container:$PROJECT_VERSION}"
-LATEST_IMAGE=""
-if [[ -z "${AI_AGENT_IMAGE:-}" ]]; then
-    LATEST_IMAGE="agent-container:latest"
+configured_image=""
+if [[ -z "${AI_AGENT_IMAGE:-}" && -f "$VERSIONS_ENV_FILE" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "$line" == AI_AGENT_IMAGE=* ]]; then
+            configured_image="${line#*=}"
+        fi
+    done < "$VERSIONS_ENV_FILE"
 fi
+
+IMAGE="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$PROJECT_VERSION}}"
 
 SSH_HOST_PORT="${AI_AGENT_SSH_PORT:-}"
 FORWARD_PORTS=()
@@ -339,7 +346,7 @@ Environment:
       Docker image to run.
 
       Default:
-        agent-container:latest
+        agent-container:VERSION
 
   AI_AGENT_SSH_PORT
       Preferred host SSH port when --forward-port is used.
@@ -679,30 +686,26 @@ run_interactive() {
 }
 
 build_image() {
-    local env_file="$AGENT_HOME/versions.env"
     local line key value
     local -a build_args=()
     local -a docker_build_args=("$@")
     local -a image_tags=(--tag "$IMAGE")
 
-    if [[ -n "$LATEST_IMAGE" ]]; then
-        image_tags+=(--tag "$LATEST_IMAGE")
-    fi
-
-    if [[ -f "$env_file" ]]; then
+    if [[ -f "$VERSIONS_ENV_FILE" ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%$'\r'}"
             [[ -n "$line" && "$line" != \#* ]] || continue
 
             if [[ "$line" != *=* ]]; then
-                echo "Invalid entry in $env_file: $line" >&2
+                echo "Invalid entry in $VERSIONS_ENV_FILE: $line" >&2
                 return 1
             fi
 
             key="${line%%=*}"
             value="${line#*=}"
+            [[ "$key" == "AI_AGENT_IMAGE" ]] && continue
             build_args+=(--build-arg "$key=$value")
-        done < "$env_file"
+        done < "$VERSIONS_ENV_FILE"
     fi
 
     run_docker build \
@@ -711,6 +714,70 @@ build_image() {
         "${docker_build_args[@]}" \
         "${image_tags[@]}" \
         "$AGENT_HOME"
+}
+
+update_configured_image() {
+    local temporary_file line
+    local image_setting="AI_AGENT_IMAGE=agent-container:$PROJECT_VERSION"
+    local updated=0
+
+    mkdir -p "$AGENT_HOME"
+    temporary_file="$(mktemp "$AGENT_HOME/.versions.env.XXXXXX")" || return 1
+
+    if [[ -f "$VERSIONS_ENV_FILE" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            if [[ "$line" == AI_AGENT_IMAGE=* ]]; then
+                if (( ! updated )); then
+                    printf '%s\n' "$image_setting" >> "$temporary_file"
+                    updated=1
+                fi
+                continue
+            fi
+            printf '%s\n' "$line" >> "$temporary_file"
+        done < "$VERSIONS_ENV_FILE"
+    fi
+
+    if (( ! updated )); then
+        printf '%s\n' "$image_setting" >> "$temporary_file"
+    fi
+
+    mv "$temporary_file" "$VERSIONS_ENV_FILE"
+}
+
+confirm_current_image() {
+    local response
+    local image_tag="${IMAGE##*:}"
+
+    if [[ "$image_tag" == "$PROJECT_VERSION" ]]; then
+        return
+    fi
+
+    if [[ ! -t 0 ]]; then
+        echo "Configured image '$IMAGE' does not match the current release '$PROJECT_VERSION'." >&2
+        echo "Run interactively to confirm building it, or use AI_AGENT_IMAGE=agent-container:$PROJECT_VERSION." >&2
+        return 1
+    fi
+
+    echo "Configured image '$IMAGE' does not match the current release '$PROJECT_VERSION'." >&2
+    if ! read -r -p "Build the configured image anyway? [y/N] " response; then
+        echo >&2
+        return 1
+    fi
+
+    case "$response" in
+        y|Y|yes|YES|Yes)
+            return
+            ;;
+        *)
+            IMAGE="agent-container:$PROJECT_VERSION"
+            update_configured_image || {
+                echo "Unable to update $VERSIONS_ENV_FILE." >&2
+                return 1
+            }
+            echo "Using current image '$IMAGE' and saved it to $VERSIONS_ENV_FILE."
+            ;;
+    esac
 }
 
 ensure_image_exists() {
@@ -1142,6 +1209,7 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
             ;;
 
         build)
+            confirm_current_image || exit $?
             build_image "${COMMAND[@]:1}"
             exit $?
             ;;

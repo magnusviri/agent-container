@@ -175,16 +175,22 @@ ENV PYTHON_VERSION=${PYTHON_VERSION} \
 RUN set -eux; \
     configured_bundler_version="$BUNDLER_VERSION"; \
     unset BUNDLER_VERSION; \
-    if [ -n "$PYTHON_VERSION" ]; then mise install --system "python@$PYTHON_VERSION" && mise use -g "python@$PYTHON_VERSION"; fi; \
-    if [ -n "$RUBY_VERSION" ]; then mise install --system "ruby@$RUBY_VERSION" && mise use -g "ruby@$RUBY_VERSION"; fi; \
-    if [ -n "$NODE_VERSION" ]; then mise install --system "node@$NODE_VERSION" && mise use -g "node@$NODE_VERSION"; fi; \
-    if [ -n "$RUST_VERSION" ]; then mise install --system "rust@$RUST_VERSION" && mise use -g "rust@$RUST_VERSION"; fi; \
-    if [ -n "$GO_VERSION" ]; then mise install --system "go@$GO_VERSION" && mise use -g "go@$GO_VERSION"; fi; \
-    if [ -n "$SWIFT_VERSION" ]; then mise install --system "swift@$SWIFT_VERSION" && mise use -g "swift@$SWIFT_VERSION"; fi; \
-    if [ -n "$DOTNET_VERSION" ]; then mise install --system "dotnet@$DOTNET_VERSION" && mise use -g "dotnet@$DOTNET_VERSION"; fi; \
-    if [ -n "$TERRAFORM_VERSION" ]; then mise install --system "terraform@$TERRAFORM_VERSION" && mise use -g "terraform@$TERRAFORM_VERSION"; fi; \
-    if [ -n "$DART_VERSION" ]; then mise install --system "dart@$DART_VERSION" && mise use -g "dart@$DART_VERSION"; fi; \
-    if [ -n "$FLUTTER_VERSION" ]; then mise install --system "flutter@$FLUTTER_VERSION" && mise use -g "flutter@$FLUTTER_VERSION"; fi; \
+    install_mise_tool() { \
+        mise install --system "$1@$2"; \
+        mise use -g "$1@$2"; \
+        mise which "$1" >/dev/null; \
+        rm -rf "$MISE_DATA_DIR/downloads" /root/.cache/mise; \
+    }; \
+    if [ -n "$PYTHON_VERSION" ]; then install_mise_tool python "$PYTHON_VERSION"; fi; \
+    if [ -n "$RUBY_VERSION" ]; then install_mise_tool ruby "$RUBY_VERSION"; fi; \
+    if [ -n "$NODE_VERSION" ]; then install_mise_tool node "$NODE_VERSION"; fi; \
+    if [ -n "$RUST_VERSION" ]; then install_mise_tool rust "$RUST_VERSION"; fi; \
+    if [ -n "$GO_VERSION" ]; then install_mise_tool go "$GO_VERSION"; fi; \
+    if [ -n "$SWIFT_VERSION" ]; then install_mise_tool swift "$SWIFT_VERSION"; fi; \
+    if [ -n "$DOTNET_VERSION" ]; then install_mise_tool dotnet "$DOTNET_VERSION"; fi; \
+    if [ -n "$TERRAFORM_VERSION" ]; then install_mise_tool terraform "$TERRAFORM_VERSION"; fi; \
+    if [ -n "$DART_VERSION" ]; then install_mise_tool dart "$DART_VERSION"; fi; \
+    if [ -n "$FLUTTER_VERSION" ]; then install_mise_tool flutter "$FLUTTER_VERSION"; fi; \
     mise reshim; \
     if [ -n "$PYTHON_VERSION" ]; then \
         python --version; \
@@ -218,7 +224,8 @@ RUN set -eux; \
     if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; terraform fmt -help >/dev/null; terraform validate -help >/dev/null; fi; \
     if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart --version; mise exec "dart@$DART_VERSION" -- dart format --help >/dev/null; mise exec "dart@$DART_VERSION" -- dart analyze --help >/dev/null; fi; \
     if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter --version; mise exec "flutter@$FLUTTER_VERSION" -- flutter analyze --help >/dev/null; fi; \
-    mise reshim
+    mise reshim; \
+    rm -rf /root/.cache "$MISE_DATA_DIR/downloads" "$RUSTUP_HOME/downloads" "$RUSTUP_HOME/tmp" "$CARGO_HOME/registry" "$CARGO_HOME/git"
 
 RUN set -eux; \
     if [ -n "$JAMF_CLI_VERSION" ]; then \
@@ -247,6 +254,7 @@ RUN set -eux; \
         if [ "$HF_VERSION" = "latest" ]; then hf_package="hf"; else hf_package="hf==$HF_VERSION"; fi; \
         UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install "$hf_package"; \
         hf version; \
+        rm -rf /root/.cache/uv; \
     fi
 
 RUN set -eux; \
@@ -254,6 +262,7 @@ RUN set -eux; \
         if [ "$AIDER_VERSION" = "latest" ]; then aider_package="aider-chat"; else aider_package="aider-chat==$AIDER_VERSION"; fi; \
         UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python 3.12 "$aider_package"; \
         aider --version; \
+        rm -rf /root/.cache/uv; \
     fi
 
 RUN set -eux; \
@@ -264,6 +273,8 @@ RUN set -eux; \
         if [ -n "$OPENCODE_VERSION" ]; then npm install --global "opencode-ai@$OPENCODE_VERSION"; fi; \
         if [ -n "$GEMINI_CLI_VERSION" ]; then npm install --global "@google/gemini-cli@$GEMINI_CLI_VERSION"; fi; \
         if [ -n "$COPILOT_CLI_VERSION" ]; then npm install --global "@github/copilot@$COPILOT_CLI_VERSION"; fi; \
+        npm cache clean --force; \
+        rm -rf /root/.npm /tmp/node-compile-cache; \
     fi
 
 # Antigravity and Cursor distribute their CLIs through vendor installers rather
@@ -281,7 +292,8 @@ RUN set -eux; \
         curl -fsSL https://cursor.com/install -o /tmp/install-cursor-agent.sh; \
         HOME=/home/agent bash /tmp/install-cursor-agent.sh; \
         rm -f /tmp/install-cursor-agent.sh; \
-    fi
+    fi; \
+    rm -rf /home/agent/.cache
 
 # Keep the coding CLIs reachable when an outer agent supplies a PATH without
 # mise shims.  The links follow the versions installed by mise at build time;

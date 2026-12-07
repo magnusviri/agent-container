@@ -388,31 +388,31 @@ agent-container:0.1.4
 When starting a container, the launcher prints its OCI image version. This is
 also shown when a stopped workspace container is restarted.
 
-`agent build` tags each default build with both the immutable release tag
-(`agent-container:0.1.4`) and the moving convenience tag
-(`agent-container:latest`). The launcher uses the release tag by default, so a
-newly published `latest` image does not change the image used by an existing
-checkout. Set `AI_AGENT_IMAGE` to use a custom image name or tag; custom image
-names are tagged exactly as supplied.
+`agent build` tags a default build only with the current release tag
+(`agent-container:0.1.4`); it does not create or refresh an
+`agent-container:latest` tag. If `AI_AGENT_IMAGE` selects a tag other than the
+current project version, an interactive build asks for confirmation. Answering
+anything other than `yes` updates `versions.env` to use the current release tag
+and builds that image instead. Set `AI_AGENT_IMAGE` to use a custom image name
+or tag; custom image names are tagged exactly as supplied after confirmation.
 
 ### Releasing a new version
 
 Update `VERSION` with a SemVer version (`MAJOR.MINOR.PATCH`), commit that
 change, and create the matching Git tag (for example, `v0.2.0`). A release
-build then produces `agent-container:0.2.0` and refreshes
-`agent-container:latest`. The image also records this value in the OCI
-`org.opencontainers.image.version` label.
+build then produces `agent-container:0.2.0`. The image also records this value
+in the OCI `org.opencontainers.image.version` label.
 
 Override it with:
 
 ```bash
-AI_AGENT_IMAGE=my-agent:latest agent build
+AI_AGENT_IMAGE=my-agent:0.1.4 agent build
 ```
 
 In PowerShell, environment-variable overrides use this syntax:
 
 ```powershell
-$env:AI_AGENT_IMAGE = 'my-agent:latest'
+$env:AI_AGENT_IMAGE = 'my-agent:0.1.4'
 agent build
 ```
 
@@ -1070,7 +1070,9 @@ agent build --no-cache
 
 The `versions.env` file is intentionally ignored by Git. Delete it to return to
 the Dockerfile defaults, which install the latest version of every configurable
-tool.
+tool. The launcher may add `AI_AGENT_IMAGE=agent-container:VERSION` when you
+decline to build an old image; this launcher-only setting is not passed to the
+Docker build.
 
 After changing an exact-version override, rebuild the image normally:
 
@@ -1412,7 +1414,7 @@ agent-container:0.1.4
 Example:
 
 ```bash
-export AI_AGENT_IMAGE=my-company-agent:latest
+export AI_AGENT_IMAGE=my-company-agent:0.1.4
 ```
 
 ### `AI_AGENT_SSH_PORT`
