@@ -219,7 +219,7 @@ RUN set -eux; \
         mise exec "rust@$RUST_VERSION" -- cargo clippy --version; \
         mise exec "rust@$RUST_VERSION" -- rust-analyzer --version; \
     fi; \
-    if [ -n "$GO_VERSION" ]; then go version; gofmt -h >/dev/null 2>&1; go vet -h >/dev/null 2>&1; fi; \
+    if [ -n "$GO_VERSION" ]; then go version; gofmt -h >/dev/null 2>&1; go vet -h >/dev/null 2>&1 || [ "$?" -eq 2 ]; fi; \
     if [ -n "$SWIFT_VERSION" ]; then swift --version; swift-format --version; fi; \
     if [ -n "$DOTNET_VERSION" ]; then dotnet --version; dotnet format --version; fi; \
     if [ -n "$TERRAFORM_VERSION" ]; then terraform --version; terraform fmt -help >/dev/null; terraform validate -help >/dev/null; fi; \
@@ -456,7 +456,7 @@ RUN set -eux; \
     if [ -n "$AIDER_VERSION" ]; then aider --version; fi; \
     if [ -n "$ANTIGRAVITY_CLI_VERSION" ]; then agy --version; fi; \
     if [ -n "$CURSOR_AGENT_VERSION" ]; then cursor-agent --version; fi; \
-    if [ -n "$GO_VERSION" ]; then gofmt -h >/dev/null 2>&1; go vet -h >/dev/null 2>&1; fi; \
+    if [ -n "$GO_VERSION" ]; then gofmt -h >/dev/null 2>&1; go vet -h >/dev/null 2>&1 || [ "$?" -eq 2 ]; fi; \
     if [ -n "$SWIFT_VERSION" ]; then swift-format --version; fi; \
     if [ -n "$DOTNET_VERSION" ]; then dotnet format --version; fi; \
     if [ -n "$TERRAFORM_VERSION" ]; then terraform fmt -help >/dev/null; terraform validate -help >/dev/null; fi; \
