@@ -79,10 +79,10 @@ RUN_ARGS=()
 IO_ARGS=(--interactive)
 CREDENTIAL_MOUNT_ARGS=()
 
-# Docker exec does not run a login shell, so pass the image's tool path
-# explicitly. This keeps mise-managed tools available to non-interactive
-# commands such as `agent exec terraform`.
-CONTAINER_PATH='/usr/local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+# Docker exec does not run a login shell, so pass the complete image tool path
+# explicitly. This keeps mise, Cargo, and agent-local tools available to
+# non-interactive commands such as `agent exec terraform`.
+CONTAINER_PATH='/home/agent/.local/bin:/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 if [[ -t 0 && -t 1 ]]; then
     IO_ARGS+=(--tty)

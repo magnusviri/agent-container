@@ -17,7 +17,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MISE_CONFIG_DIR=/etc/mise \
     RUSTUP_HOME=/usr/local/share/rustup \
     CARGO_HOME=/usr/local/share/cargo \
-    PATH=/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/home/agent/.local/bin:/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -297,8 +297,9 @@ RUN set -eux; \
     rm -rf /home/agent/.cache
 
 # Keep the coding CLIs reachable when an outer agent supplies a PATH without
-# mise shims.  The links follow the versions installed by mise at build time;
-# /usr/local/bin is present in the conventional minimal PATH used by runners.
+# mise shims. The agent path also includes the mise, Cargo, and agent-local
+# binary directories; these links preserve the conventional minimal PATH used
+# by external runners.
 RUN set -eux; \
     if [ -n "$NODE_VERSION" ]; then \
         ln -sf "$(mise which node)" /usr/local/bin/node; \
@@ -463,7 +464,16 @@ RUN set -eux; \
     if [ -n "$DART_VERSION" ]; then mise exec "dart@$DART_VERSION" -- dart format --help >/dev/null; mise exec "dart@$DART_VERSION" -- dart analyze --help >/dev/null; fi; \
     if [ -n "$FLUTTER_VERSION" ]; then mise exec "flutter@$FLUTTER_VERSION" -- flutter analyze --help >/dev/null; fi; \
     ralph --help; \
-    uv --version
+    uv --version; \
+    gosu agent env "PATH=$PATH" bash -c '\
+        command -v mise; \
+        command -v uv; \
+        command -v micro; \
+        command -v git; \
+        command -v gh; \
+        command -v docker; \
+        command -v pwsh; \
+        command -v ralph'
 
 ARG PROJECT_VERSION=dev
 LABEL org.opencontainers.image.title="agent-container" \

@@ -2,7 +2,7 @@
 
 $ErrorActionPreference = 'Stop'
 $Arguments = @($args)
-$ContainerPath = '/usr/local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+$ContainerPath = '/home/agent/.local/bin:/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 function Show-Usage {
     @'
