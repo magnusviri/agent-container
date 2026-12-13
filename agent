@@ -349,6 +349,7 @@ Usage:
   agent delete
   agent status
   agent list
+  agent cd ID
 
 Behavior:
   agent
@@ -388,9 +389,9 @@ Behavior:
 
         ~/.agent-container/bin
 
-      and appends that directory to PATH in the current shell's startup file
-      (~/.bashrc for Bash or ~/.zshrc for Zsh) when it is not already present.
-      Run it again to refresh the shortcuts and PATH entry.
+      and appends that directory plus the `agent cd` shell integration to the
+      current shell's startup file (~/.bashrc for Bash or ~/.zshrc for Zsh)
+      when they are not already present. Run it again to refresh them.
 
   agent tunnel
       Open the configured SSH tunnels to the running workspace container.
@@ -423,8 +424,13 @@ Behavior:
       Show whether an agent container is running for the current workspace.
 
   agent list
-      List running agent containers with their IDs, names, images, statuses,
-      ports, host workspace paths, and profile identity.
+      List the IDs of running agent containers.
+
+  agent cd ID
+      Change to the host workspace directory for the agent container ID.
+
+      This requires the shell integration installed by `agent init`. Without
+      it, print the directory so it can be used with `cd "$(agent cd ID)"`.
 
 Options:
   -p, --port PORT
@@ -587,6 +593,8 @@ Examples:
   agent stop
 
   agent delete
+  agent list
+  agent cd CONTAINER_ID
 EOF
 }
 
@@ -964,6 +972,38 @@ find_workspace_container() {
         --filter "label=agent-workspace=${WORKSPACE_ID}" \
         --format '{{.ID}}' \
         | head -n 1
+}
+
+container_workspace_path() {
+    local requested_id="$1"
+    local container workspace_path
+
+    container="$(run_docker ps -aq \
+        --filter 'label=agent-container=true' \
+        --filter "id=$requested_id" \
+        --format '{{.ID}}' \
+        | head -n 1)"
+
+    if [[ -z "$container" ]]; then
+        echo "No agent container found with ID: $requested_id" >&2
+        return 1
+    fi
+
+    workspace_path="$(run_docker inspect \
+        --format '{{index .Config.Labels "agent-workspace-path"}}' \
+        "$container")"
+    if [[ -z "$workspace_path" ]]; then
+        echo "Agent container $container has no workspace path." >&2
+        return 1
+    fi
+
+    if [[ ! -d "$workspace_path" ]]; then
+        echo "The workspace directory for agent container $container no longer exists:" >&2
+        echo "  $workspace_path" >&2
+        return 1
+    fi
+
+    printf '%s\n' "$workspace_path"
 }
 
 container_profile() {
@@ -1639,7 +1679,7 @@ done
 
 if [[ ${#COMMAND[@]} -gt 0 ]]; then
     case "${COMMAND[0]}" in
-        build|root|stop|delete|status|list|ls|init|tunnel)
+        build|root|stop|delete|status|list|ls|cd|init|tunnel)
             if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
                 echo "Credential options cannot be used with 'agent ${COMMAND[0]}'." >&2
                 echo "They only apply when creating a new container." >&2
@@ -1669,6 +1709,7 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
                     ;;
             esac
             PATH_EXPORT="export PATH=\"${BIN_DIR}:\$PATH\""
+            SHELL_INTEGRATION_MARKER='# agent-container shell integration'
 
             mkdir -p "$BIN_DIR"
 
@@ -1680,6 +1721,34 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
             else
                 printf '\n# agent-container launcher\n%s\n' "$PATH_EXPORT" >> "$SHELL_RC"
                 echo "Added PATH entry to $SHELL_RC."
+            fi
+
+            if [[ -f "$SHELL_RC" ]] && grep -Fq "$SHELL_INTEGRATION_MARKER" "$SHELL_RC"; then
+                echo "Shell integration already present in $SHELL_RC."
+            else
+                cat >> "$SHELL_RC" <<'EOF'
+
+# agent-container shell integration
+# An external command cannot change this shell's directory, so handle `agent
+# cd ID` here while forwarding every other invocation to the launcher.
+agent() {
+    if [[ "${1:-}" == cd ]]; then
+        shift
+        if [[ $# -ne 1 ]]; then
+            command agent cd "$@"
+            return $?
+        fi
+
+        local target
+        target="$(command agent cd "$1")" || return $?
+        builtin cd -- "$target"
+        return $?
+    fi
+
+    command agent "$@"
+}
+EOF
+                echo "Added shell integration to $SHELL_RC."
             fi
 
             echo
@@ -1859,7 +1928,17 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
         list|ls)
             run_docker ps \
                 --filter "label=agent-container=true" \
-                --format 'ID: {{.ID}}	Name: {{.Names}}	Image: {{.Image}}	Status: {{.Status}}	Ports: {{.Ports}}	PWD: {{.Label "agent-workspace-path"}}	Profile: {{.Label "agent-profile"}}	Profile hash: {{.Label "agent-profile-hash"}}'
+                --format '{{.ID}}'
+            exit 0
+            ;;
+
+        cd)
+            if [[ ${#COMMAND[@]} -ne 2 ]]; then
+                echo 'Usage: agent cd ID' >&2
+                exit 1
+            fi
+
+            container_workspace_path "${COMMAND[1]}"
             exit 0
             ;;
 

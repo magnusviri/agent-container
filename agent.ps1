@@ -15,6 +15,7 @@ Usage:
   agent delete
   agent status
   agent list
+  agent cd ID
 
 Behavior:
   agent
@@ -52,8 +53,9 @@ Behavior:
 
         ~/.agent-container/bin
 
-      and appends that directory to the user PATH. Run it again to refresh the
-      shortcuts and PATH entry.
+      and appends that directory to the user PATH. It also adds `agent cd`
+      integration to the current user's PowerShell profile. Run it again to
+      refresh the shortcuts, PATH entry, and shell integration.
 
   agent tunnel
       Open the configured SSH tunnels to the running workspace container.
@@ -86,8 +88,14 @@ Behavior:
       Show whether an agent container is running for the current workspace.
 
   agent list
-      List running agent containers with their IDs, names, images, statuses,
-      ports, host workspace paths, and profile identity.
+      List the IDs of running agent containers.
+
+  agent cd ID
+      Change to the host workspace directory for the agent container ID.
+
+      This requires the PowerShell integration installed by `agent init`.
+      Without it, print the directory so it can be used with
+      `Set-Location (agent cd ID)`.
 
 Options:
   -p, --port PORT
@@ -422,6 +430,40 @@ function Get-RunningContainer {
         throw "No running agent container found for:`n  $script:Workspace"
     }
     return $container
+}
+
+function Get-ContainerWorkspacePath {
+    param([Parameter(Mandatory)] [string] $ContainerId)
+
+    $listArguments = @(
+        'ps', '-aq',
+        '--filter', 'label=agent-container=true',
+        '--filter', "id=$ContainerId",
+        '--format', '{{.ID}}'
+    )
+    Write-CommandLog $listArguments
+    $container = @(& docker @listArguments)[0]
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to query Docker. Make sure Docker Desktop is running.'
+    }
+    if (-not $container) {
+        throw "No agent container found with ID: $ContainerId"
+    }
+
+    $inspectArguments = @('inspect', '--format', '{{index .Config.Labels "agent-workspace-path"}}', $container)
+    Write-CommandLog $inspectArguments
+    $workspacePath = (@(& docker @inspectArguments) -join "`n").Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to inspect container $container."
+    }
+    if (-not $workspacePath) {
+        throw "Agent container $container has no workspace path."
+    }
+    if (-not (Test-Path -LiteralPath $workspacePath -PathType Container)) {
+        throw "The workspace directory for agent container ${container} no longer exists: $workspacePath"
+    }
+
+    return $workspacePath
 }
 
 function Test-CodexControlSocketIsolated {
@@ -914,7 +956,7 @@ try {
     $script:SshHostPort = $env:AI_AGENT_SSH_PORT
     $script:Workspace = (Get-Item -LiteralPath (Get-Location).Path).FullName
     $requestedProfile = if ($env:AI_AGENT_PROFILE) { $env:AI_AGENT_PROFILE } else { 'core' }
-    $legacyCommands = @('init', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
+    $legacyCommands = @('init', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
     if ($Arguments.Count -and $Arguments[0] -match '^-') {
         # Options precede the profile in the documented form (`agent -p 3000 dev`).
         # Skip option values while looking for that positional profile.
@@ -1128,22 +1170,64 @@ try {
             Write-Output "Added $binDirectory to the user PATH."
         }
 
+        $profilePath = $PROFILE.CurrentUserAllHosts
+        $profileDirectory = Split-Path -Parent $profilePath
+        $profileMarker = '# agent-container PowerShell integration'
+        $profileContent = if (Test-Path -LiteralPath $profilePath -PathType Leaf) {
+            Get-Content -LiteralPath $profilePath -Raw
+        } else {
+            ''
+        }
+        if ($profileContent -like "*$profileMarker*") {
+            Write-Output "PowerShell integration already present in $profilePath."
+        } else {
+            $null = New-Item -ItemType Directory -Force -Path $profileDirectory
+            $escapedAgentCommand = $agentCmdShortcut.Replace("'", "''")
+            $profileIntegration = @"
+
+# agent-container PowerShell integration
+# An external command cannot change this session's location, so handle
+# `agent cd ID` here while forwarding every other invocation to the launcher.
+function agent {
+    param([Parameter(ValueFromRemainingArguments = `$true)] [string[]] `$AgentArguments)
+
+    if (`$AgentArguments.Count -gt 0 -and `$AgentArguments[0] -eq 'cd') {
+        if (`$AgentArguments.Count -ne 2) {
+            & '$escapedAgentCommand' @AgentArguments
+            return
+        }
+
+        `$target = & '$escapedAgentCommand' @AgentArguments
+        if (`$LASTEXITCODE -ne 0) {
+            return
+        }
+        Set-Location -LiteralPath `$target
+        return
+    }
+
+    & '$escapedAgentCommand' @AgentArguments
+}
+"@
+            Add-Content -LiteralPath $profilePath -Value $profileIntegration -Encoding UTF8
+            Write-Output "Added PowerShell integration to $profilePath."
+        }
+
         Write-Output ''
         Write-Output 'Installed shortcuts:'
         Write-Output "  $agentCmdShortcut"
         Write-Output "  $agentContainerCmdShortcut"
         Write-Output ''
-        Write-Output 'Open a new terminal window so the PATH change takes effect,'
+        Write-Output 'Open a new terminal window so the PATH and shell integration take effect,'
         Write-Output 'then use agent or agent-container from anywhere.'
         exit 0
     }
 
     Assert-DockerAvailable
 
-    if ($CredentialsRequested -and $builtIn -in @('build', 'root', 'stop', 'delete', 'status', 'list', 'ls')) {
+    if ($CredentialsRequested -and $builtIn -in @('build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd')) {
         throw "Credential options cannot be used with 'agent $builtIn'; they only apply when creating a container."
     }
-    if ($LimitEgressToHostPorts -and $builtIn -in @('build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'init')) {
+    if ($LimitEgressToHostPorts -and $builtIn -in @('build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd', 'init')) {
         throw "The egress limit cannot be used with 'agent $builtIn'; it only applies when creating a new container."
     }
 
@@ -1236,8 +1320,16 @@ try {
     }
 
     if ($builtIn -in @('list', 'ls')) {
-        $listFormat = "ID: {{.ID}}`tName: {{.Names}}`tImage: {{.Image}}`tStatus: {{.Status}}`tPorts: {{.Ports}}`tPWD: {{.Label `"agent-workspace-path`"}}`tProfile: {{.Label `"agent-profile`"}}`tProfile hash: {{.Label `"agent-profile-hash`"}}"
-        Invoke-Docker @('ps', '--filter', 'label=agent-container=true', '--format', $listFormat)
+        Invoke-Docker @('ps', '--filter', 'label=agent-container=true', '--format', '{{.ID}}')
+        exit $LASTEXITCODE
+    }
+
+    if ($builtIn -eq 'cd') {
+        if ($Command.Count -ne 2) {
+            throw 'Usage: agent cd ID'
+        }
+        Get-ContainerWorkspacePath -ContainerId $Command[1]
+        exit 0
     }
 
     if ($Command.Count -and $builtIn -notin @('codex', 'claude', 'opencode')) {

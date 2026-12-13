@@ -122,7 +122,9 @@ agent status
 agent root apt-get update
 agent stop
 agent delete
+# Print IDs, then jump to one container's host workspace.
 agent list
+agent cd CONTAINER_ID
 ```
 
 PowerShell uses the same command shape:
@@ -139,6 +141,12 @@ creates one. `agent` resumes the workspace container regardless of its profile.
 Use `agent run PROFILE` to create a profile explicitly. If another profile's
 container already exists, it asks whether to use that one or delete it before
 creating the requested profile.
+
+`agent list` prints one running agent-container ID per line. After running
+`agent init` and opening a new Bash, Zsh, or PowerShell session,
+`agent cd CONTAINER_ID` changes the current directory to that container's host
+workspace. Without the shell integration, use `cd "$(agent cd CONTAINER_ID)"`
+in Bash/Zsh or `Set-Location (agent cd CONTAINER_ID)` in PowerShell.
 
 ## Build and image behavior
 
