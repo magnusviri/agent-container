@@ -7,10 +7,9 @@ $ContainerPath = '/home/agent/.local/bin:/usr/local/share/mise/shims:/usr/local/
 function Show-Usage {
     @'
 Usage:
-  agent [options] [codex|claude|opencode] [args...]
+  agent [options] [PROFILE]
   agent init
-  agent build [docker-build-options...]
-  agent exec [command...]
+  agent build [PROFILE] [docker-build-options...]
   agent root [command...]
   agent stop
   agent delete
@@ -31,11 +30,23 @@ Behavior:
       If the configured image does not exist, offer to build it before starting
       the container.
 
-  agent build [OPTIONS...]
-      Build the configured agent image. Options are passed to docker build.
+  agent build [PROFILE] [OPTIONS...]
+      Build the selected profile image. Options are passed to the selected
+      container runtime's build command.
+
+  agent PROFILE
+      Start an interactive shell in a configured profile (such as dev or ops).
+      Without PROFILE, the core profile is used.
 
   agent init
-      Install shortcuts for the launcher itself.
+      Interactively create or update a profile, then install shortcuts for the
+      launcher itself. Use --defaults-file FILE --yes for unattended setup,
+      --project-local to write .agent-container/profiles, and --no-shortcuts
+      when automation should only generate the profile.
+
+      If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
+      values, requires confirmation, writes the dev profile, and renames it to
+      versions.env.0.1.x.bak.
 
       Creates 'agent' and 'agent-container' shortcuts in:
 
@@ -44,48 +55,11 @@ Behavior:
       and appends that directory to the user PATH. Run it again to refresh the
       shortcuts and PATH entry.
 
-  agent codex
-      Start Codex in a new agent container.
-
-      Codex defaults to --sandbox danger-full-access and --no-daemon because
-      the container provides the outer isolation boundary and its managed
-      daemon can be expensive on host-backed filesystems. Pass --sandbox or -s
-      to override the sandbox default.
-
   agent tunnel
       Open the configured SSH tunnels to the running workspace container.
 
       The SSH host port and forwarded ports are read from the container. Exits
       with an error if the container was not created with --forward-port.
-
-  agent claude
-      Start Claude Code.
-
-      Claude Code defaults to --dangerously-skip-permissions because the
-      container provides the outer isolation boundary. Pass --permission-mode,
-      --dangerously-skip-permissions, or --allow-dangerously-skip-permissions
-      after claude to override.
-
-      Every container sets IS_SANDBOX=1, which is what lets Claude Code accept
-      that flag. The container runs as the unprivileged 'agent' user rather
-      than root.
-
-  agent opencode
-      Start OpenCode.
-
-      OpenCode defaults to --dangerously-skip-permissions because the
-      container provides the outer isolation boundary. Pass --auto, --yolo,
-      or --dangerously-skip-permissions after opencode to override.
-
-  agent exec COMMAND...
-      Execute COMMAND as the unprivileged 'agent' user inside the running
-      agent container for the current workspace.
-
-      Examples:
-        agent exec bash
-        agent exec git status
-        agent exec npm test
-        agent exec bundle exec rspec
 
   agent root COMMAND...
       Execute COMMAND as root inside the running agent container for the
@@ -113,7 +87,7 @@ Behavior:
 
   agent list
       List running agent containers with their IDs, names, images, statuses,
-      ports, and host workspace paths.
+      ports, host workspace paths, and profile identity.
 
 Options:
   -p, --port PORT
@@ -172,7 +146,7 @@ Options:
       existing container first.
 
       Example:
-        agent --limit-egress-to-host-port 3000,8080 codex
+        agent --limit-egress-to-host-port 3000,8080 dev
 
   --credentials DIR
       Share credentials from a home-style profile directory, read-write.
@@ -193,10 +167,10 @@ Options:
       Can be specified multiple times.
 
       Example:
-        agent --docker-arg --privileged codex
+        agent --docker-arg --privileged dev
 
   -v, --verbose
-      Print every docker command the launcher runs, quoted so it can be copied
+      Print every container runtime command the launcher runs, quoted so it can be copied
       and rerun as-is, plus notes about launcher decisions.
 
       Output goes to stderr.
@@ -253,31 +227,19 @@ Examples:
 
   agent
 
-  agent codex
+  agent dev
 
-  agent claude
+  agent -p 3000 dev
 
-  agent opencode
+  agent --verbose -p 3000 ops
 
-  agent -p 3000 codex
+  agent --ssh-port 2222 dev
 
-  agent -p 3000 -p 5173 claude
+  agent --forward-port 1455 dev
 
-  agent --verbose -p 3000 claude
+  agent --credentials "$HOME/.agent-credentials/work" dev
 
-  agent --ssh-port 2222 codex
-
-  agent --forward-port 1455 codex
-
-  agent --credentials "$HOME/.agent-credentials/work" codex
-
-  agent --credentials-ro "$HOME/.agent-credentials/personal" claude
-
-  agent exec bash
-
-  agent exec git status
-
-  agent exec npm test
+  agent --credentials-ro "$HOME/.agent-credentials/personal" ops
 
   agent root
 
@@ -298,7 +260,7 @@ function Write-CommandLog {
     $quoted = $CommandArguments | ForEach-Object {
         if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
     }
-    [Console]::Error.WriteLine("+ docker $($quoted -join ' ')")
+    [Console]::Error.WriteLine("+ $($script:RuntimeCommand) $($quoted -join ' ')")
 }
 
 function Write-VerboseNote {
@@ -429,8 +391,8 @@ function Confirm-NoPublishedPorts {
 }
 
 function Assert-DockerAvailable {
-    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-        throw 'Docker was not found. Install and start Docker Desktop, then try again.'
+    if (-not $script:RuntimeExecutable) {
+        throw "The selected container runtime '$($script:RuntimeName)' was not found. Install and start it, then try again."
     }
 }
 
@@ -442,6 +404,8 @@ function Get-MatchingContainer {
     $dockerArguments += @(
         '--filter', 'label=agent-container=true',
         '--filter', "label=agent-workspace=$script:WorkspaceId",
+        '--filter', "label=agent-profile=$($script:Profile.Name)",
+        '--filter', "label=agent-profile-hash=$($script:Profile.Hash)",
         '--format', '{{.ID}}'
     )
     Write-CommandLog $dockerArguments
@@ -480,7 +444,7 @@ function Assert-CodexControlSocketIsolated {
     param([string] $Container)
 
     if (-not (Test-CodexControlSocketIsolated $Container)) {
-        throw "This workspace container predates Codex control-socket isolation. Starting Codex in it can create a socket on the host-backed .codex mount and consume excessive host CPU. Delete it, then run agent codex."
+        throw "This workspace container predates Codex control-socket isolation and cannot be reused safely. Delete it, then run agent [PROFILE]."
     }
 }
 
@@ -527,29 +491,27 @@ function Get-SshPort {
 function Invoke-AgentBuild {
     param([string[]] $DockerBuildArguments = @())
 
-    $environmentFile = Join-Path $script:AgentHome 'versions.env'
     $buildArguments = [System.Collections.Generic.List[string]]::new()
+    $generatedDirectory = Join-Path $script:AgentHome '.agent-container/generated'
+    $generatedDockerfile = Join-Path $generatedDirectory "Dockerfile.$($script:Profile.Name).$($script:Profile.Hash)"
+    New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
+    Copy-Item -LiteralPath (Join-Path $script:AgentHome 'profiles/templates/Dockerfile.profile') -Destination $generatedDockerfile -Force
 
-    if (Test-Path -LiteralPath $environmentFile -PathType Leaf) {
-        foreach ($line in Get-Content -LiteralPath $environmentFile) {
-            $trimmed = $line.Trim()
-            if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-            if ($trimmed -notmatch '^[^=]+=') {
-                throw "Invalid entry in ${environmentFile}: $line"
-            }
-            $buildArguments.Add('--build-arg')
-            $buildArguments.Add($trimmed)
-        }
+    foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) {
+        if ($key -in @('PROFILE_KIND', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE')) { continue }
+        $buildArguments.Add('--build-arg')
+        $buildArguments.Add("$key=$($script:Profile.Settings[$key])")
     }
 
-    $arguments = @('build') + $buildArguments.ToArray() + @('--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)") + $DockerBuildArguments + @('--tag', $script:Image)
-    if ($script:LatestImage) {
-        $arguments += @('--tag', $script:LatestImage)
-    }
-    $arguments += $script:AgentHome
+    $coreArguments = @('build', '--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)", '--tag', $script:CoreImage, '-f', (Join-Path $script:AgentHome 'Dockerfile.core'), $script:AgentHome)
+    Write-CommandLog $coreArguments
+    & docker @coreArguments
+    if ($LASTEXITCODE -ne 0) { throw "Container runtime core image build failed with exit code $LASTEXITCODE." }
+
+    $arguments = @('build') + $buildArguments.ToArray() + @('--build-arg', "BASE_IMAGE=$($script:CoreImage)", '--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $generatedDockerfile, $script:AgentHome)
     Write-CommandLog $arguments
     & docker @arguments
-    if ($LASTEXITCODE -ne 0) { throw "Docker image build failed with exit code $LASTEXITCODE." }
+    if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
 }
 
 function Assert-AgentImage {
@@ -557,7 +519,7 @@ function Assert-AgentImage {
     & docker image inspect $script:Image 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { return }
 
-    Write-Output "Docker image '$($script:Image)' is not built."
+    Write-Output "Container image '$($script:Image)' is not built for runtime '$($script:RuntimeName)'."
     if ([Console]::IsInputRedirected) {
         throw "Run 'agent build' to build it, then try again."
     }
@@ -679,6 +641,220 @@ function Invoke-InteractiveDocker {
     exit $exitCode
 }
 
+function Resolve-AgentProfile {
+    param(
+        [string] $Profile,
+        [string] $AgentHome,
+        [string] $Workspace
+    )
+
+    if ($Profile -notmatch '^[a-z0-9][a-z0-9_-]*$') {
+        throw "Invalid profile name: $Profile"
+    }
+
+    $globalProfiles = Join-Path $AgentHome 'profiles'
+    $projectProfiles = Join-Path $Workspace '.agent-container/profiles'
+    $profileFiles = @(
+        (Join-Path $globalProfiles "presets/$Profile.env"),
+        (Join-Path $globalProfiles "$Profile.env"),
+        (Join-Path $projectProfiles "$Profile.env")
+    )
+    if (-not ($profileFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
+        $names = @(
+            (Get-ChildItem -LiteralPath $globalProfiles -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
+            (Get-ChildItem -LiteralPath (Join-Path $globalProfiles 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
+            (Get-ChildItem -LiteralPath $projectProfiles -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName)
+        ) | Sort-Object -Unique
+        $configured = if ($names) { $names -join ', ' } else { 'none' }
+        throw "Unknown profile '$Profile'. Configured profiles: $configured."
+    }
+
+    $settings = @{}
+    foreach ($profileFile in $profileFiles) {
+        if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) { continue }
+        foreach ($line in Get-Content -LiteralPath $profileFile) {
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) {
+                throw "Invalid profile entry in ${profileFile}: $line"
+            }
+            $settings[$Matches[1]] = $Matches[2]
+        }
+    }
+
+    $canonical = @("PROFILE=$Profile") + @($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" })
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($canonical -join "`n") + "`n"))
+    }
+    finally {
+        $sha256.Dispose()
+    }
+    [pscustomobject]@{
+        Name = $Profile
+        Settings = $settings
+        Hash = (-join ($bytes | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)
+    }
+}
+
+function Read-InitDefaults {
+    param([string] $Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Defaults file is not readable: $Path" }
+    $values = @{}
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) {
+            throw "Invalid defaults entry: $line"
+        }
+        $values[$Matches[1]] = $Matches[2]
+    }
+    return $values
+}
+
+# Mirror the Bash migration mapping. Legacy values are parsed as data, never
+# dot-sourced, so an old versions.env cannot execute PowerShell during init.
+function Read-LegacyVersions {
+    param([string] $Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $backupPath = "$Path.0.1.x.bak"
+    if (Test-Path -LiteralPath $backupPath) { throw "Legacy backup already exists: $backupPath. Refusing to overwrite it." }
+    $values = @{ PROFILE = 'dev'; SCOPE = 'global'; PROFILE_KIND = 'dev' }
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) {
+            throw "Malformed legacy versions.env entry: $line"
+        }
+        $key = switch ($Matches[1]) {
+            'CLAUDE_CODE_VERSION' { 'CLAUDE_VERSION'; break }
+            { $_ -in @('AI_AGENT_IMAGE', 'CODEX_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') } { $_; break }
+            default { $null }
+        }
+        if ($key) { $values[$key] = $Matches[2] }
+    }
+    Write-Host 'Legacy versions.env migration preview: dev (global)'
+    foreach ($key in 'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') {
+        if ($values.ContainsKey($key)) { Write-Host "  $key=$($values[$key])" }
+    }
+    return $values
+}
+
+function Backup-LegacyVersions {
+    param([string] $Path)
+    $backupPath = "$Path.0.1.x.bak"
+    if (Test-Path -LiteralPath $backupPath) { throw "Legacy backup already exists: $backupPath; leaving it unchanged." }
+    Move-Item -LiteralPath $Path -Destination $backupPath -ErrorAction Stop
+    Write-Output "Migrated legacy configuration backup: $backupPath"
+}
+
+function Invoke-ProfileInit {
+    param(
+        [string[]] $InitArguments,
+        [string] $AgentHome,
+        [string] $Workspace
+    )
+    $defaultsFile = $null
+    $projectLocal = $false
+    $assumeYes = $false
+    $legacyMigration = $false
+    $script:InitSkipShortcuts = $false
+    for ($index = 0; $index -lt $InitArguments.Count; $index++) {
+        switch ($InitArguments[$index]) {
+            '--defaults-file' {
+                if (++$index -ge $InitArguments.Count) { throw 'Missing value for init --defaults-file' }
+                $defaultsFile = $InitArguments[$index]
+            }
+            '--project-local' { $projectLocal = $true }
+            '--yes' { $assumeYes = $true }
+            '--no-shortcuts' { $script:InitSkipShortcuts = $true }
+            '--help' {
+                @'
+Usage: agent init [--defaults-file FILE] [--project-local] [--yes] [--no-shortcuts]
+
+Interactively creates a global profile under AI_AGENT_HOME/profiles, or a
+project profile under .agent-container/profiles with --project-local. A
+defaults file uses KEY=VALUE lines; supported init keys are PROFILE, SCOPE,
+PROFILE_KIND, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
+RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
+'@ | Write-Output
+                return
+            }
+            default { throw "Unknown init option: $($InitArguments[$index])" }
+        }
+    }
+    $legacyPath = Join-Path $AgentHome 'versions.env'
+    $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } elseif (Test-Path -LiteralPath $legacyPath -PathType Leaf) { $legacyMigration = $true; Read-LegacyVersions $legacyPath } else { @{} }
+    if (-not $defaultsFile -and -not $legacyMigration) {
+        $values['PROFILE'] = Read-Host 'Profile (1 core, 2 dev, 3 ops, 4 custom; or a name) [2]'
+        if (-not $values['PROFILE']) { $values['PROFILE'] = '2' }
+        switch ($values['PROFILE']) {
+            '1' { $values['PROFILE'] = 'core' }
+            '2' { $values['PROFILE'] = 'dev' }
+            '3' { $values['PROFILE'] = 'ops' }
+            '4' {
+                $values['PROFILE'] = Read-Host 'Custom profile name [custom]'
+                if (-not $values['PROFILE']) { $values['PROFILE'] = 'custom' }
+            }
+        }
+        $scopeDefault = if ($projectLocal) { 'project' } else { 'global' }
+        $values['SCOPE'] = Read-Host "Write scope (global or project) [$scopeDefault]"
+        if (-not $values['SCOPE']) { $values['SCOPE'] = $scopeDefault }
+        foreach ($prompt in @(
+            @('AI_AGENT_RUNTIME', 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'),
+            @('CODEX_VERSION', 'Codex version (blank to skip)'),
+            @('CLAUDE_VERSION', 'Claude Code version (blank to skip)'),
+            @('OPENCODE_VERSION', 'OpenCode version (blank to skip)'),
+            @('RUBY_VERSION', 'Ruby version (blank to skip)'),
+            @('NODE_VERSION', 'Node version (blank to skip)'),
+            @('PYTHON_VERSION', 'Python version (blank to skip)'),
+            @('TERRAFORM_VERSION', 'Terraform version (blank to skip)')
+        )) { $values[$prompt[0]] = Read-Host $prompt[1] }
+        if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = '1' }
+        switch ($values['AI_AGENT_RUNTIME']) {
+            '1' { $values['AI_AGENT_RUNTIME'] = 'docker' }
+            '2' { $values['AI_AGENT_RUNTIME'] = 'podman' }
+            '3' { $values['AI_AGENT_RUNTIME'] = 'custom'; $values['AI_AGENT_RUNTIME_COMMAND'] = Read-Host 'Custom container runtime command [docker]'; if (-not $values['AI_AGENT_RUNTIME_COMMAND']) { $values['AI_AGENT_RUNTIME_COMMAND'] = 'docker' } }
+        }
+    }
+    # Legacy migration bypasses the normal questionnaire, so ask for the
+    # runtime here to keep every interactive `agent init` flow consistent.
+    if (-not $defaultsFile -and -not $values['AI_AGENT_RUNTIME']) {
+        $values['AI_AGENT_RUNTIME'] = Read-Host 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'
+        if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = '1' }
+        switch ($values['AI_AGENT_RUNTIME']) {
+            '1' { $values['AI_AGENT_RUNTIME'] = 'docker' }
+            '2' { $values['AI_AGENT_RUNTIME'] = 'podman' }
+            '3' { $values['AI_AGENT_RUNTIME'] = 'custom'; $values['AI_AGENT_RUNTIME_COMMAND'] = Read-Host 'Custom container runtime command [docker]'; if (-not $values['AI_AGENT_RUNTIME_COMMAND']) { $values['AI_AGENT_RUNTIME_COMMAND'] = 'docker' } }
+        }
+    }
+    $profileName = if ($values['PROFILE']) { $values['PROFILE'] } else { 'dev' }
+    if ($profileName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid profile name: $profileName" }
+    $scope = if ($values['SCOPE']) { $values['SCOPE'] } elseif ($projectLocal) { 'project' } else { 'global' }
+    if ($scope -notin @('global', 'project')) { throw 'SCOPE must be global or project.' }
+    if (-not $values['PROFILE_KIND']) { $values['PROFILE_KIND'] = $profileName }
+    if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = 'docker' }
+    if ($values['AI_AGENT_RUNTIME'] -notin @('docker', 'podman', 'custom', 'rancher-desktop', 'colima', 'orbstack')) {
+        throw 'AI_AGENT_RUNTIME must be docker, podman, or custom.'
+    }
+    if ($values['AI_AGENT_RUNTIME'] -eq 'custom' -and -not $values['AI_AGENT_RUNTIME_COMMAND']) { throw 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' }
+    $targetDirectory = if ($scope -eq 'project') { Join-Path $Workspace '.agent-container/profiles' } else { Join-Path $AgentHome 'profiles' }
+    Write-Output "Profile summary: $profileName ($scope)"
+    foreach ($key in 'PROFILE_KIND', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') {
+        if ($values[$key]) { Write-Output "  $key=$($values[$key])" }
+    }
+    if (-not $assumeYes -and (Read-Host 'Write this profile? [y/N]') -notmatch '^[Yy](es)?$') {
+        Write-Output 'Profile creation cancelled.'
+        return
+    }
+    $null = New-Item -ItemType Directory -Force -Path $targetDirectory
+    $profilePath = Join-Path $targetDirectory "$profileName.env"
+    $contents = @('# Generated by agent init. Edit values or rerun init to update.', "PROFILE_KIND=$($values['PROFILE_KIND'])")
+    foreach ($key in 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') {
+        if ($values[$key]) { $contents += "$key=$($values[$key])" }
+    }
+    Set-Content -LiteralPath $profilePath -Value $contents -Encoding ASCII
+    Write-Output "Wrote profile: $profilePath"
+    if ($legacyMigration) { Backup-LegacyVersions $legacyPath }
+}
+
 try {
     $script:AgentHome = if ($env:AI_AGENT_HOME) {
         [System.IO.Path]::GetFullPath($env:AI_AGENT_HOME)
@@ -693,11 +869,72 @@ try {
     if ($script:ProjectVersion -notmatch '^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$') {
         throw "Invalid project version in ${versionFile}: $($script:ProjectVersion)"
     }
-    $script:Image = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } else { "agent-container:$($script:ProjectVersion)" }
-    $script:LatestImage = if ($env:AI_AGENT_IMAGE) { $null } else { 'agent-container:latest' }
     $script:VerboseLogging = $env:AI_AGENT_VERBOSE -eq '1'
     $script:SshHostPort = $env:AI_AGENT_SSH_PORT
     $script:Workspace = (Get-Item -LiteralPath (Get-Location).Path).FullName
+    $requestedProfile = if ($env:AI_AGENT_PROFILE) { $env:AI_AGENT_PROFILE } else { 'core' }
+    $legacyCommands = @('init', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
+    if ($Arguments.Count -and $Arguments[0] -match '^-') {
+        # Options precede the profile in the documented form (`agent -p 3000 dev`).
+        # Skip option values while looking for that positional profile.
+        $profileIndex = -1
+        for ($scan = 0; $scan -lt $Arguments.Count;) {
+            $candidate = $Arguments[$scan]
+            if ($candidate -in @('-p', '--port', '--ssh-port', '--forward-port', '--limit-egress-to-host-port', '--credentials', '--credentials-ro', '--docker-arg')) {
+                $scan += 2
+            } elseif ($candidate -in @('-v', '--verbose', '-h', '--help', '--print-profile')) {
+                $scan++
+            } elseif ($candidate -eq '--' -or $candidate -in $legacyCommands) {
+                break
+            } elseif ($candidate -match '^-') {
+                $scan++
+            } else {
+                $profileIndex = $scan
+                break
+            }
+        }
+        if ($profileIndex -ge 0) {
+            $requestedProfile = $Arguments[$profileIndex]
+            $remainingArguments = [System.Collections.Generic.List[string]]::new()
+            for ($index = 0; $index -lt $Arguments.Count; $index++) {
+                if ($index -ne $profileIndex) { $remainingArguments.Add($Arguments[$index]) }
+            }
+            $Arguments = $remainingArguments.ToArray()
+        }
+    }
+    if ($Arguments.Count -and $Arguments[0] -notmatch '^-' -and $Arguments[0] -notin $legacyCommands) {
+        $requestedProfile = $Arguments[0]
+        $Arguments = @($Arguments | Select-Object -Skip 1)
+    } elseif ($Arguments.Count -gt 1 -and $Arguments[0] -eq 'build' -and $Arguments[1] -notmatch '^-') {
+        $requestedProfile = $Arguments[1]
+        $Arguments = @('build') + @($Arguments | Select-Object -Skip 2)
+    }
+    $script:Profile = Resolve-AgentProfile -Profile $requestedProfile -AgentHome $script:AgentHome -Workspace $script:Workspace
+    $profileImage = $script:Profile.Settings['AI_AGENT_IMAGE']
+    $profileRuntime = $script:Profile.Settings['AI_AGENT_RUNTIME']
+    $profileRuntimeCommand = $script:Profile.Settings['AI_AGENT_RUNTIME_COMMAND']
+    $script:RuntimeName = if ($env:AI_AGENT_RUNTIME) { $env:AI_AGENT_RUNTIME } elseif ($profileRuntime) { $profileRuntime } else { 'docker' }
+    switch ($script:RuntimeName) {
+        'docker' { $script:RuntimeCommand = 'docker' }
+        'podman' { $script:RuntimeCommand = 'podman' }
+        'custom' {
+            $script:RuntimeCommand = if ($env:AI_AGENT_RUNTIME_COMMAND) { $env:AI_AGENT_RUNTIME_COMMAND } else { $profileRuntimeCommand }
+            if (-not $script:RuntimeCommand) { throw 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' }
+        }
+        'rancher-desktop' { $script:RuntimeCommand = 'docker' }
+        'colima' { $script:RuntimeCommand = 'docker' }
+        'orbstack' { $script:RuntimeCommand = 'docker' }
+        default { throw "Invalid container runtime: $($script:RuntimeName). Choose docker, podman, or custom." }
+    }
+    $runtimeApplication = Get-Command $script:RuntimeCommand -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $script:RuntimeExecutable = if ($runtimeApplication) { $runtimeApplication.Source } else { $null }
+    function docker {
+        & $script:RuntimeExecutable @args
+    }
+    $script:ImageRepository = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } elseif ($profileImage) { $profileImage } else { "agent-container:$($script:ProjectVersion)" }
+    $script:CoreImage = "$($script:ImageRepository)-core"
+    $script:Image = "$($script:ImageRepository)-$($script:Profile.Name)-$($script:Profile.Hash)"
+    $script:LatestImage = $null
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     $hashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($script:Workspace))
     $sha256.Dispose()
@@ -709,7 +946,7 @@ try {
     if ($workspaceName.Length -gt 50) { $workspaceName = $workspaceName.Substring(0, 50).TrimEnd('-') }
     if (-not $workspaceName) { $workspaceName = 'workspace' }
     $ContainerHostname = "$workspaceName-$($script:WorkspaceId)"
-    $ContainerName = "agent-$ContainerHostname"
+    $ContainerName = "agent-$ContainerHostname-$($script:Profile.Name)-$($script:Profile.Hash)"
     $script:SessionsDir = Join-Path $script:AgentHome 'sessions'
 
     $ExtraPorts = [System.Collections.Generic.List[string]]::new()
@@ -721,6 +958,7 @@ try {
     $CredentialsReadOnly = $false
     $CredentialsRequested = $false
     $LimitEgressToHostPorts = $null
+    $PrintProfile = $false
 
     for ($index = 0; $index -lt $Arguments.Count; $index++) {
         $argument = $Arguments[$index]
@@ -767,6 +1005,7 @@ try {
                 if (++$index -ge $Arguments.Count) { throw 'Missing value for --docker-arg' }
                 $DockerRunArguments.Add($Arguments[$index]); continue
             }
+            '^--print-profile$' { $PrintProfile = $true; continue }
             '^(-h|--help)$' { Show-Usage; exit 0 }
             '^--$' {
                 for ($index++; $index -lt $Arguments.Count; $index++) { $Command.Add($Arguments[$index]) }
@@ -792,11 +1031,27 @@ try {
         }
     }
 
+    if ($PrintProfile) {
+        Write-Output "profile=$($script:Profile.Name)"
+        Write-Output "profile_hash=$($script:Profile.Hash)"
+        foreach ($key in $script:Profile.Settings.Keys | Sort-Object) {
+            Write-Output "$key=$($script:Profile.Settings[$key])"
+        }
+        exit 0
+    }
+
     $builtIn = if ($Command.Count) { $Command[0] } else { '' }
+    if ($builtIn -in @('exec', 'codex', 'claude', 'opencode')) {
+        throw "'agent $builtIn' was removed in 0.2. Use 'agent [PROFILE]' to open a shell (for example: agent dev)."
+    }
     if ($builtIn -eq 'init') {
         if ($CredentialsRequested) {
             throw "Credential options cannot be used with 'agent init'; they only apply when creating a container."
         }
+
+        $initArguments = if ($Command.Count -gt 1) { $Command.GetRange(1, $Command.Count - 1).ToArray() } else { @() }
+        Invoke-ProfileInit -InitArguments $initArguments -AgentHome $script:AgentHome -Workspace $script:Workspace
+        if ($script:InitSkipShortcuts) { exit 0 }
 
         $installDirectory = $PSScriptRoot.TrimEnd('\')
         $binDirectory = Join-Path $script:AgentHome 'bin'
@@ -839,10 +1094,10 @@ try {
 
     Assert-DockerAvailable
 
-    if ($CredentialsRequested -and $builtIn -in @('build', 'exec', 'root', 'stop', 'delete', 'status', 'list', 'ls')) {
+    if ($CredentialsRequested -and $builtIn -in @('build', 'root', 'stop', 'delete', 'status', 'list', 'ls')) {
         throw "Credential options cannot be used with 'agent $builtIn'; they only apply when creating a container."
     }
-    if ($LimitEgressToHostPorts -and $builtIn -in @('build', 'exec', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'init')) {
+    if ($LimitEgressToHostPorts -and $builtIn -in @('build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'init')) {
         throw "The egress limit cannot be used with 'agent $builtIn'; it only applies when creating a new container."
     }
 
@@ -935,12 +1190,12 @@ try {
     }
 
     if ($builtIn -in @('list', 'ls')) {
-        $listFormat = "ID: {{.ID}}`tName: {{.Names}}`tImage: {{.Image}}`tStatus: {{.Status}}`tPorts: {{.Ports}}`tPWD: {{.Label `"agent-workspace-path`"}}"
+        $listFormat = "ID: {{.ID}}`tName: {{.Names}}`tImage: {{.Image}}`tStatus: {{.Status}}`tPorts: {{.Ports}}`tPWD: {{.Label `"agent-workspace-path`"}}`tProfile: {{.Label `"agent-profile`"}}`tProfile hash: {{.Label `"agent-profile-hash`"}}"
         Invoke-Docker @('ps', '--filter', 'label=agent-container=true', '--format', $listFormat)
     }
 
     if ($Command.Count -and $builtIn -notin @('codex', 'claude', 'opencode')) {
-        throw "Custom commands must use 'agent exec <command...>'. Start the workspace container with 'agent' first, if needed."
+        throw "Custom commands are no longer supported; use 'agent [PROFILE]' to open an interactive shell."
     }
 
     $runningContainer = Get-MatchingContainer
@@ -977,7 +1232,7 @@ try {
         if ($ForwardPorts.Count -and -not (Test-RequestedForwardsConfigured $runningContainer $ForwardPorts)) {
             Throw-ForwardsRequireNewContainer
         }
-        throw "An agent container is already running for this workspace:`n  $script:Workspace`n`nContainer:`n  $runningContainer`n`nUse one of:`n  agent`n  agent exec <command>`n  agent root [command]`n  agent stop`n  agent delete"
+        throw "An agent container is already running for this workspace:`n  $script:Workspace`n`nContainer:`n  $runningContainer`n`nUse one of:`n  agent [PROFILE]`n  agent root [command]`n  agent stop`n  agent delete"
     }
 
     Assert-AgentImage
@@ -1108,6 +1363,8 @@ try {
         '--label', 'agent-container=true',
         '--label', "agent-workspace=$($script:WorkspaceId)",
         '--label', "agent-workspace-path=$($script:Workspace)",
+        '--label', "agent-profile=$($script:Profile.Name)",
+        '--label', "agent-profile-hash=$($script:Profile.Hash)",
         '--add-host', 'host.docker.internal:host-gateway',
         '--workdir', '/workspace',
         # Claude Code refuses --dangerously-skip-permissions as root unless it

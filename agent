@@ -20,18 +20,6 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
     exit 1
 fi
 
-configured_image=""
-if [[ -z "${AI_AGENT_IMAGE:-}" && -f "$VERSIONS_ENV_FILE" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%$'\r'}"
-        if [[ "$line" == AI_AGENT_IMAGE=* ]]; then
-            configured_image="${line#*=}"
-        fi
-    done < "$VERSIONS_ENV_FILE"
-fi
-
-IMAGE="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$PROJECT_VERSION}}"
-
 SSH_HOST_PORT="${AI_AGENT_SSH_PORT:-}"
 FORWARD_PORTS=()
 
@@ -40,6 +28,187 @@ if [[ -n "${AI_AGENT_FORWARD_PORT:-}" ]]; then
 fi
 
 WORKSPACE="$(pwd -P)"
+
+# Profiles are ordinary KEY=VALUE files.  A preset supplies defaults, then a
+# profile in AI_AGENT_HOME/profiles and finally a project-local profile replace
+# individual keys.  Do not source these files: they are configuration, not
+# shell programs.
+# Profiles are selected explicitly with `agent run PROFILE`. `build` also
+# accepts one immediately after its command (`agent build dev`). Resolve the
+# profile before command parsing so the image and container identity are
+# profile scoped.
+PROFILE="${AI_AGENT_PROFILE:-core}"
+PROFILE_EXPLICIT=0
+RUN_PROFILE=0
+ORIGINAL_ARGS=("$@")
+if [[ $# -gt 0 && "$1" == run ]]; then
+    [[ $# -ge 2 && "$2" != -* ]] || {
+        echo "Usage: agent run PROFILE" >&2
+        exit 1
+    }
+    PROFILE="$2"
+    PROFILE_EXPLICIT=1
+    RUN_PROFILE=1
+    shift 2
+fi
+if [[ $# -gt 1 && "$1" == build && "$2" != -* ]]; then
+    PROFILE="$2"
+    PROFILE_EXPLICIT=1
+    shift 2
+    set -- build "$@"
+fi
+GLOBAL_PROFILES_DIR="$AGENT_HOME/profiles"
+PROJECT_PROFILES_DIR="$WORKSPACE/.agent-container/profiles"
+PROFILE_PRESET_FILE="$GLOBAL_PROFILES_DIR/presets/$PROFILE.env"
+GLOBAL_PROFILE_FILE="$GLOBAL_PROFILES_DIR/$PROFILE.env"
+PROJECT_PROFILE_FILE="$PROJECT_PROFILES_DIR/$PROFILE.env"
+PROFILE_RESOLVED_FILE="$(mktemp "${TMPDIR:-/tmp}/agent-profile.XXXXXX")" || {
+    echo "Unable to create profile resolver state." >&2
+    exit 1
+}
+PROFILE_RAW_FILE="$PROFILE_RESOLVED_FILE"
+
+# shellcheck disable=SC2317 # invoked through the EXIT trap
+cleanup_profile_resolver() {
+    rm -f "$PROFILE_RAW_FILE" "$PROFILE_RESOLVED_FILE"
+}
+trap cleanup_profile_resolver EXIT
+
+list_configured_profiles() {
+    local candidate name
+    for candidate in "$GLOBAL_PROFILES_DIR"/*.env "$PROJECT_PROFILES_DIR"/*.env \
+        "$GLOBAL_PROFILES_DIR"/presets/*.env; do
+        [[ -f "$candidate" ]] || continue
+        name="${candidate##*/}"
+        name="${name%.env}"
+        printf '%s\n' "$name"
+    done | LC_ALL=C sort -u | awk 'BEGIN { separator = "" } { printf "%s%s", separator, $0; separator = ", " } END { print "" }'
+}
+
+choose_profile() {
+    local -a profiles=()
+    local candidate index=1 response
+
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] && profiles+=("$candidate")
+    done < <(for candidate in "$GLOBAL_PROFILES_DIR"/*.env "$PROJECT_PROFILES_DIR"/*.env \
+        "$GLOBAL_PROFILES_DIR"/presets/*.env; do
+        [[ -f "$candidate" ]] || continue
+        candidate="${candidate##*/}"
+        printf '%s\n' "${candidate%.env}"
+    done | LC_ALL=C sort -u)
+
+    if [[ ${#profiles[@]} -eq 0 ]]; then
+        echo "No profiles are configured. Run 'agent init' first." >&2
+        return 1
+    fi
+
+    echo "No agent container exists for this workspace. Choose a profile:" >&2
+    for candidate in "${profiles[@]}"; do
+        printf '  %d) %s\n' "$index" "$candidate" >&2
+        ((index++))
+    done
+
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        echo "Run 'agent run PROFILE' to choose a profile in a non-interactive shell." >&2
+        return 1
+    fi
+
+    while true; do
+        if ! read -r -p 'Profile: ' response; then
+            echo >&2
+            return 1
+        fi
+        if [[ "$response" =~ ^[0-9]+$ ]] \
+            && (( 10#$response >= 1 && 10#$response <= ${#profiles[@]} )); then
+            printf '%s\n' "${profiles[10#$response-1]}"
+            return 0
+        fi
+        for candidate in "${profiles[@]}"; do
+            [[ "$response" == "$candidate" ]] && {
+                printf '%s\n' "$candidate"
+                return 0
+            }
+        done
+        echo "Enter a profile number or name." >&2
+    done
+}
+
+append_profile_file() {
+    local profile_file="$1" line key value
+    [[ -f "$profile_file" ]] || return 0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        if [[ "$line" != *=* ]]; then
+            echo "Invalid profile entry in $profile_file: $line" >&2
+            return 1
+        fi
+        key="${line%%=*}"
+        value="${line#*=}"
+        if [[ ! "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || [[ "$value" == *$'\t'* ]]; then
+            echo "Invalid profile entry in $profile_file: $line" >&2
+            return 1
+        fi
+        printf '%s\t%s\n' "$key" "$value" >> "$PROFILE_RAW_FILE"
+    done < "$profile_file"
+}
+
+if [[ ! "$PROFILE" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    echo "Invalid profile name: $PROFILE" >&2
+    exit 1
+fi
+if [[ ! -f "$PROFILE_PRESET_FILE" && ! -f "$GLOBAL_PROFILE_FILE" && ! -f "$PROJECT_PROFILE_FILE" ]]; then
+    configured_profiles="$(list_configured_profiles)"
+    echo "Unknown profile '$PROFILE'. Configured profiles: ${configured_profiles:-none}." >&2
+    exit 1
+fi
+append_profile_file "$PROFILE_PRESET_FILE" \
+    && append_profile_file "$GLOBAL_PROFILE_FILE" \
+    && append_profile_file "$PROJECT_PROFILE_FILE" || exit 1
+
+# Keep only the last value for each key, then sort it so the hash is stable on
+# every supported host.  PROFILE is included to avoid collisions between names.
+PROFILE_RESOLVED_FILE="${PROFILE_RESOLVED_FILE}.resolved"
+awk -F '\t' '{ values[$1] = $2 } END { for (key in values) print key "\t" values[key] }' \
+    "$PROFILE_RAW_FILE" | LC_ALL=C sort > "$PROFILE_RESOLVED_FILE"
+PROFILE_HASH="$({ printf 'PROFILE=%s\n' "$PROFILE"; sed 's/\t/=/' "$PROFILE_RESOLVED_FILE"; } \
+    | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi \
+    | cut -c1-12)"
+
+configured_image=""
+if [[ -z "${AI_AGENT_IMAGE:-}" ]]; then
+    configured_image="$(awk -F '\t' '$1 == "AI_AGENT_IMAGE" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+fi
+# A profile image is immutable from the launcher's point of view: changing a
+# selected tool/version changes PROFILE_HASH and therefore selects a new tag.
+# Keep AI_AGENT_IMAGE as the repository/tag prefix for compatibility with
+# existing callers, rather than treating it as the final generated image.
+IMAGE_REPOSITORY="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$PROJECT_VERSION}}"
+CORE_IMAGE="${IMAGE_REPOSITORY}-core"
+IMAGE="${IMAGE_REPOSITORY}-${PROFILE}-${PROFILE_HASH}"
+
+configured_runtime=""
+if [[ -z "${AI_AGENT_RUNTIME:-}" ]]; then
+    configured_runtime="$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+fi
+CONTAINER_RUNTIME="${AI_AGENT_RUNTIME:-${configured_runtime:-docker}}"
+case "$CONTAINER_RUNTIME" in
+    docker|rancher-desktop|colima|orbstack) RUNTIME_COMMAND=docker ;;
+    podman) RUNTIME_COMMAND=podman ;;
+    custom)
+        RUNTIME_COMMAND="${AI_AGENT_RUNTIME_COMMAND:-$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME_COMMAND" { print $2 }' "$PROFILE_RESOLVED_FILE")}"
+        [[ -n "$RUNTIME_COMMAND" ]] || {
+            echo 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' >&2
+            exit 1
+        }
+        ;;
+    *)
+        echo "Invalid container runtime: $CONTAINER_RUNTIME. Choose docker, podman, or custom." >&2
+        exit 1
+        ;;
+esac
 
 WORKSPACE_ID="$(
     printf '%s' "$WORKSPACE" \
@@ -67,9 +236,10 @@ if [[ -z "$WORKSPACE_NAME" ]]; then
 fi
 
 CONTAINER_HOSTNAME="${WORKSPACE_NAME}-${WORKSPACE_ID}"
-CONTAINER_NAME="agent-${CONTAINER_HOSTNAME}"
+CONTAINER_NAME="agent-${CONTAINER_HOSTNAME}-${PROFILE}-${PROFILE_HASH}"
 
 SESSIONS_DIR="$AGENT_HOME/sessions"
+SESSION_CONTAINER="$CONTAINER_NAME"
 
 EXTRA_PORTS=()
 DOCKER_ARGS=()
@@ -95,6 +265,9 @@ CREDENTIALS_DIR=""
 CREDENTIALS_READ_ONLY=0
 CREDENTIALS_REQUESTED=0
 LIMIT_EGRESS_TO_HOST_PORTS=""
+PRINT_PROFILE=0
+declare -A INIT_VALUES=()
+INIT_SKIP_SHORTCUTS=0
 
 # -----------------------------------------------------------------------------
 # Verbose logging
@@ -119,13 +292,13 @@ log_verbose() {
 }
 
 run_docker() {
-    log_command docker "$@"
-    docker "$@"
+    log_command "$RUNTIME_COMMAND" "$@"
+    "$RUNTIME_COMMAND" "$@"
 }
 
 exec_docker() {
-    log_command docker "$@"
-    exec docker "$@"
+    log_command "$RUNTIME_COMMAND" "$@"
+    exec "$RUNTIME_COMMAND" "$@"
 }
 
 # -----------------------------------------------------------------------------
@@ -135,10 +308,10 @@ exec_docker() {
 usage() {
     cat <<'EOF'
 Usage:
-  agent [options] [codex|claude|opencode] [args...]
+  agent [options]
+  agent run PROFILE [options]
   agent init
-  agent build [docker-build-options...]
-  agent exec [command...]
+  agent build [PROFILE] [docker-build-options...]
   agent root [command...]
   agent stop
   agent delete
@@ -147,23 +320,37 @@ Usage:
 
 Behavior:
   agent
-      If a container is already running for the current directory, attach to it
-      with an interactive Bash shell.
+      If a container already exists for the current directory, start it when
+      needed and attach with an interactive Bash shell.
 
       If no container is running but a stopped container exists, start it.
       When the last interactive terminal exits, the container is stopped.
       The launcher then asks whether to keep or delete the stopped container.
 
-      If no container exists, start a new container with Bash.
+      If no container exists, show the configured profiles and ask which one
+      to create. Use `agent run PROFILE` to select one non-interactively.
 
       If the configured image does not exist, offer to build it before starting
       the container.
 
-  agent build [OPTIONS...]
-      Build the configured agent image. Options are passed to docker build.
+  agent build [PROFILE] [OPTIONS...]
+      Build the selected profile image. Options are passed to the selected
+      container runtime's build command.
+
+  agent run PROFILE
+      Start an interactive shell in the named profile (such as dev or ops).
+      If a different profile container already exists for this workspace, choose
+      whether to use it or delete it and create the requested profile.
 
   agent init
-      Install shortcuts for the launcher itself.
+      Interactively create or update a profile, then install shortcuts for the
+      launcher itself. Use --defaults-file FILE --yes for unattended setup,
+      --project-local to write .agent-container/profiles, and --no-shortcuts
+      when automation should only generate the profile.
+
+      If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
+      values, requires confirmation, writes the dev profile, and renames it to
+      versions.env.0.1.x.bak.
 
       Creates 'agent' and 'agent-container' symlinks to this script in:
 
@@ -173,48 +360,11 @@ Behavior:
       (~/.bashrc for Bash or ~/.zshrc for Zsh) when it is not already present.
       Run it again to refresh the shortcuts and PATH entry.
 
-  agent codex
-      Start Codex in a new agent container.
-
-      Codex defaults to --sandbox danger-full-access and --no-daemon because
-      the container provides the outer isolation boundary and its managed
-      daemon can be expensive on host-backed filesystems. Pass --sandbox or
-      -s to override the sandbox default.
-
   agent tunnel
       Open the configured SSH tunnels to the running workspace container.
 
       The SSH host port and forwarded ports are read from the container. Exits
       with an error if the container was not created with --forward-port.
-
-  agent claude
-      Start Claude Code.
-
-      Claude Code defaults to --dangerously-skip-permissions because the
-      container provides the outer isolation boundary. Pass --permission-mode,
-      --dangerously-skip-permissions, or --allow-dangerously-skip-permissions
-      after claude to override.
-
-      Every container sets IS_SANDBOX=1, which is what lets Claude Code accept
-      that flag. The container runs as the unprivileged 'agent' user rather
-      than root.
-
-  agent opencode
-      Start OpenCode.
-
-      OpenCode defaults to --dangerously-skip-permissions because the
-      container provides the outer isolation boundary. Pass --auto, --yolo,
-      or --dangerously-skip-permissions after opencode to override.
-
-  agent exec COMMAND...
-      Execute COMMAND as the unprivileged 'agent' user inside the running
-      agent container for the current workspace.
-
-      Examples:
-        agent exec bash
-        agent exec git status
-        agent exec npm test
-        agent exec bundle exec rspec
 
   agent root COMMAND...
       Execute COMMAND as root inside the running agent container for the
@@ -242,7 +392,7 @@ Behavior:
 
   agent list
       List running agent containers with their IDs, names, images, statuses,
-      ports, and host workspace paths.
+      ports, host workspace paths, and profile identity.
 
 Options:
   -p, --port PORT
@@ -267,7 +417,7 @@ Options:
       delete the container first:
 
         agent delete
-        agent -p 3000 [command...]
+        agent run PROFILE -p 3000
 
       When a new container would have no published ports, the launcher asks
       for confirmation because ports cannot be added later.
@@ -301,7 +451,7 @@ Options:
       existing container first.
 
       Example:
-        agent --limit-egress-to-host-port 3000,8080 codex
+        agent --limit-egress-to-host-port 3000,8080 dev
 
   --credentials DIR
       Share credentials from a home-style profile directory, read-write.
@@ -322,12 +472,10 @@ Options:
       Can be specified multiple times.
 
       Example:
-        agent \
-          --docker-arg --privileged \
-          codex
+        agent --docker-arg --privileged dev
 
   -v, --verbose
-      Print every docker command the launcher runs, quoted so it can be copied
+      Print every container runtime command the launcher runs, quoted so it can be copied
       and rerun as-is, plus notes about launcher decisions.
 
       Output goes to stderr.
@@ -384,31 +532,19 @@ Examples:
 
   agent
 
-  agent codex
+  agent run dev
 
-  agent claude
+  agent run dev -p 3000
 
-  agent opencode
+  agent run ops --verbose -p 3000
 
-  agent -p 3000 codex
+  agent run dev --ssh-port 2222
 
-  agent -p 3000 -p 5173 claude
+  agent run dev --forward-port 1455
 
-  agent --verbose -p 3000 claude
+  agent run dev --credentials "$HOME/.agent-credentials/work"
 
-  agent --ssh-port 2222 codex
-
-  agent --forward-port 1455 codex
-
-  agent --credentials "$HOME/.agent-credentials/work" codex
-
-  agent --credentials-ro "$HOME/.agent-credentials/personal" claude
-
-  agent exec bash
-
-  agent exec git status
-
-  agent exec npm test
+  agent --credentials-ro "$HOME/.agent-credentials/personal" ops
 
   agent root
 
@@ -522,6 +658,214 @@ current_shell_name() {
     esac
 }
 
+# Read a deliberately small defaults format used by `agent init`.  It is the
+# same KEY=VALUE grammar as profiles, with PROFILE and SCOPE as two init-only
+# keys.  Keeping it data-only makes this safe to use in unattended setup.
+read_init_defaults() {
+    local defaults_file="$1" line key value
+    [[ -r "$defaults_file" ]] || {
+        echo "Defaults file is not readable: $defaults_file" >&2
+        return 1
+    }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        [[ "$line" == *=* ]] || { echo "Invalid defaults entry: $line" >&2; return 1; }
+        key="${line%%=*}"
+        value="${line#*=}"
+        [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ && "$value" != *$'\t'* ]] || {
+            echo "Invalid defaults entry: $line" >&2
+            return 1
+        }
+        INIT_VALUES["$key"]="$value"
+    done < "$defaults_file"
+}
+
+# Convert the 0.1.x flat configuration into the small set of profile inputs
+# understood by init.  Keep this mapping here (and mirrored in agent.ps1) so a
+# migration never has to execute a legacy file as shell code.
+migrate_legacy_versions() {
+    local legacy_file="$1" line key value mapped_key backup_file
+    [[ -r "$legacy_file" ]] || return 0
+    backup_file="${legacy_file}.0.1.x.bak"
+    [[ ! -e "$backup_file" ]] || {
+        echo "Legacy backup already exists: $backup_file. Refusing to overwrite it." >&2
+        return 1
+    }
+    INIT_VALUES=([PROFILE]=dev [SCOPE]=global [PROFILE_KIND]=dev)
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        [[ "$line" == *=* ]] || { echo "Malformed legacy versions.env entry: $line" >&2; return 1; }
+        key="${line%%=*}"
+        value="${line#*=}"
+        [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ && "$value" != *$'\t'* ]] || {
+            echo "Malformed legacy versions.env entry: $line" >&2; return 1
+        }
+        case "$key" in
+            AI_AGENT_IMAGE|CODEX_VERSION|OPENCODE_VERSION|RUBY_VERSION|NODE_VERSION|PYTHON_VERSION|TERRAFORM_VERSION)
+                mapped_key="$key" ;;
+            CLAUDE_CODE_VERSION) mapped_key=CLAUDE_VERSION ;;
+            *) continue ;;
+        esac
+        # An empty legacy value deliberately means omitted.  It is retained in
+        # INIT_VALUES for the preview but not written as a profile setting.
+        INIT_VALUES["$mapped_key"]="$value"
+    done < "$legacy_file"
+
+    echo "Legacy versions.env migration preview: dev (global)"
+    for key in AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+        [[ -v "INIT_VALUES[$key]" ]] && printf '  %s=%s\n' "$key" "${INIT_VALUES[$key]}"
+    done
+    return 0
+}
+
+backup_legacy_versions() {
+    local legacy_file="$1" backup_file
+    backup_file="${legacy_file}.0.1.x.bak"
+    if [[ -e "$backup_file" ]]; then
+        echo "Legacy backup already exists: $backup_file; leaving it unchanged." >&2
+        return 1
+    fi
+    mv "$legacy_file" "$backup_file" || return 1
+    echo "Migrated legacy configuration backup: $backup_file"
+}
+
+prompt_init_value() {
+    local key="$1" label="$2" default="$3" answer
+    if [[ -v "INIT_VALUES[$key]" ]]; then
+        return
+    fi
+    read -r -p "$label [$default]: " answer
+    INIT_VALUES["$key"]="${answer:-$default}"
+}
+
+# Numeric choices keep init usable in plain terminals, while accepting the
+# profile names keeps existing scripted input and documentation compatible.
+normalize_init_profile_choice() {
+    case "${INIT_VALUES[PROFILE]:-}" in
+        1) INIT_VALUES[PROFILE]=core ;;
+        2) INIT_VALUES[PROFILE]=dev ;;
+        3) INIT_VALUES[PROFILE]=ops ;;
+        4) prompt_init_value PROFILE_NAME 'Custom profile name' 'custom'; INIT_VALUES[PROFILE]="${INIT_VALUES[PROFILE_NAME]}" ;;
+    esac
+}
+
+write_profile_from_init() {
+    local profile_name="$1" target_dir="$2" target_file temp_file key
+    [[ "$profile_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
+        echo "Invalid profile name: $profile_name" >&2
+        return 1
+    }
+    target_file="$target_dir/$profile_name.env"
+    mkdir -p "$target_dir"
+    temp_file="$(mktemp "$target_dir/.${profile_name}.XXXXXX")" || return 1
+    {
+        printf '# Generated by agent init. Edit values or rerun init to update.\n'
+        printf 'PROFILE_KIND=%s\n' "${INIT_VALUES[PROFILE_KIND]:-$profile_name}"
+        for key in AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+            [[ -v "INIT_VALUES[$key]" && -n "${INIT_VALUES[$key]}" ]] || continue
+            printf '%s=%s\n' "$key" "${INIT_VALUES[$key]}"
+        done
+    } > "$temp_file"
+    mv "$temp_file" "$target_file"
+    echo "Wrote profile: $target_file"
+}
+
+run_profile_init() {
+    local defaults_file="" project_local=0 assume_yes=0 profile_name scope target_dir confirmation legacy_migration=0
+    INIT_VALUES=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --defaults-file)
+                [[ $# -ge 2 ]] || { echo "Missing value for init --defaults-file" >&2; return 1; }
+                defaults_file="$2"; shift 2 ;;
+            --project-local) project_local=1; shift ;;
+            --yes) assume_yes=1; shift ;;
+            --no-shortcuts) INIT_SKIP_SHORTCUTS=1; shift ;;
+            -h|--help)
+                cat <<'EOF'
+Usage: agent init [--defaults-file FILE] [--project-local] [--yes] [--no-shortcuts]
+
+Interactively creates a global profile under AI_AGENT_HOME/profiles, or a
+project profile under .agent-container/profiles with --project-local. A
+defaults file uses KEY=VALUE lines; supported init keys are PROFILE, SCOPE,
+PROFILE_KIND, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
+RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
+EOF
+                return 0 ;;
+            *) echo "Unknown init option: $1" >&2; return 1 ;;
+        esac
+    done
+    if [[ -n "$defaults_file" ]]; then
+        read_init_defaults "$defaults_file" || return 1
+    elif [[ -f "$VERSIONS_ENV_FILE" ]]; then
+        legacy_migration=1
+        migrate_legacy_versions "$VERSIONS_ENV_FILE" || return 1
+    else
+        prompt_init_value PROFILE 'Profile (1 core, 2 dev, 3 ops, 4 custom; or a name)' '2'
+        normalize_init_profile_choice
+        prompt_init_value SCOPE 'Write scope (global or project)' "$([[ $project_local == 1 ]] && echo project || echo global)"
+        prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
+        case "${INIT_VALUES[AI_AGENT_RUNTIME]}" in
+            1) INIT_VALUES[AI_AGENT_RUNTIME]=docker ;;
+            2) INIT_VALUES[AI_AGENT_RUNTIME]=podman ;;
+            3) INIT_VALUES[AI_AGENT_RUNTIME]=custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
+        esac
+        profile_name="${INIT_VALUES[PROFILE]}"
+        INIT_VALUES[PROFILE_KIND]="${INIT_VALUES[PROFILE_KIND]:-$profile_name}"
+        prompt_init_value CODEX_VERSION 'Codex version (blank to skip)' ''
+        prompt_init_value CLAUDE_VERSION 'Claude Code version (blank to skip)' ''
+        prompt_init_value OPENCODE_VERSION 'OpenCode version (blank to skip)' ''
+        prompt_init_value RUBY_VERSION 'Ruby version (blank to skip)' ''
+        prompt_init_value NODE_VERSION 'Node version (blank to skip)' ''
+        prompt_init_value PYTHON_VERSION 'Python version (blank to skip)' ''
+        prompt_init_value TERRAFORM_VERSION 'Terraform version (blank to skip)' ''
+    fi
+    # Legacy migration supplies its profile and tool values without the normal
+    # questionnaire, but runtime selection should remain part of every
+    # interactive `agent init` flow.
+    if [[ -z "$defaults_file" && ! -v "INIT_VALUES[AI_AGENT_RUNTIME]" ]]; then
+        prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
+        case "${INIT_VALUES[AI_AGENT_RUNTIME]}" in
+            1) INIT_VALUES[AI_AGENT_RUNTIME]=docker ;;
+            2) INIT_VALUES[AI_AGENT_RUNTIME]=podman ;;
+            3) INIT_VALUES[AI_AGENT_RUNTIME]=custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
+        esac
+    fi
+    profile_name="${INIT_VALUES[PROFILE]:-dev}"
+    scope="${INIT_VALUES[SCOPE]:-$([[ $project_local == 1 ]] && echo project || echo global)}"
+    [[ "$scope" == global || "$scope" == project ]] || { echo "SCOPE must be global or project." >&2; return 1; }
+    INIT_VALUES[AI_AGENT_RUNTIME]="${INIT_VALUES[AI_AGENT_RUNTIME]:-docker}"
+    case "${INIT_VALUES[AI_AGENT_RUNTIME]}" in
+        docker|podman|custom|rancher-desktop|colima|orbstack) ;;
+        *)
+            echo 'AI_AGENT_RUNTIME must be docker, podman, or custom.' >&2
+            return 1
+            ;;
+    esac
+    if [[ "${INIT_VALUES[AI_AGENT_RUNTIME]}" == custom && -z "${INIT_VALUES[AI_AGENT_RUNTIME_COMMAND]:-}" ]]; then
+        echo 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' >&2
+        return 1
+    fi
+    if [[ "$scope" == project ]]; then target_dir="$PROJECT_PROFILES_DIR"; else target_dir="$GLOBAL_PROFILES_DIR"; fi
+    echo "Profile summary: $profile_name ($scope)"
+    for key in PROFILE_KIND AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+        [[ -v "INIT_VALUES[$key]" && -n "${INIT_VALUES[$key]}" ]] && printf '  %s=%s\n' "$key" "${INIT_VALUES[$key]}"
+    done
+    if [[ "$assume_yes" != 1 ]]; then
+        read -r -p 'Write this profile? [y/N] ' confirmation
+        [[ "$confirmation" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo 'Profile creation cancelled.'; return 0; }
+    fi
+    write_profile_from_init "$profile_name" "$target_dir" || return 1
+    if (( legacy_migration )); then
+        backup_legacy_versions "$VERSIONS_ENV_FILE" || {
+            echo 'Profile was written but legacy versions.env could not be backed up; it remains in place.' >&2
+            return 1
+        }
+    fi
+}
+
 find_available_ssh_port() {
     # Explicit override always wins.
     if [[ -n "$SSH_HOST_PORT" ]]; then
@@ -548,6 +892,8 @@ find_running_container() {
     run_docker ps \
         --filter "label=agent-container=true" \
         --filter "label=agent-workspace=${WORKSPACE_ID}" \
+        --filter "label=agent-profile=${PROFILE}" \
+        --filter "label=agent-profile-hash=${PROFILE_HASH}" \
         --format '{{.ID}}' \
         | head -n 1
 }
@@ -556,8 +902,25 @@ find_existing_container() {
     run_docker ps -a \
         --filter "label=agent-container=true" \
         --filter "label=agent-workspace=${WORKSPACE_ID}" \
+        --filter "label=agent-profile=${PROFILE}" \
+        --filter "label=agent-profile-hash=${PROFILE_HASH}" \
         --format '{{.ID}}' \
         | head -n 1
+}
+
+# Deliberately do not filter by profile here. A bare `agent` resumes whatever
+# workspace container exists, and `agent run PROFILE` uses this to detect a
+# profile switch before it creates another container for the same workspace.
+find_workspace_container() {
+    run_docker ps -a \
+        --filter "label=agent-container=true" \
+        --filter "label=agent-workspace=${WORKSPACE_ID}" \
+        --format '{{.ID}}' \
+        | head -n 1
+}
+
+container_profile() {
+    run_docker inspect --format '{{index .Config.Labels "agent-profile"}}' "$1"
 }
 
 codex_control_socket_isolated() {
@@ -581,7 +944,7 @@ codex_control_socket_requires_new_container() {
     echo "and consume excessive host CPU." >&2
     echo "Delete it and start a new container:" >&2
     echo "  agent delete" >&2
-    echo "  agent codex" >&2
+    echo "  agent run PROFILE" >&2
     exit 1
 }
 
@@ -598,7 +961,7 @@ interactive_tty() {
 prune_sessions() {
     local entry pid
 
-    for entry in "$SESSIONS_DIR"/"$CONTAINER_NAME".*; do
+    for entry in "$SESSIONS_DIR"/"$SESSION_CONTAINER".*; do
         [[ -e "$entry" ]] || continue
         pid="${entry##*.}"
 
@@ -613,7 +976,7 @@ prune_sessions() {
 begin_session() {
     mkdir -p "$SESSIONS_DIR"
     prune_sessions
-    : > "$SESSIONS_DIR/$CONTAINER_NAME.$$"
+    : > "$SESSIONS_DIR/$SESSION_CONTAINER.$$"
 }
 
 # shellcheck disable=SC2317 # invoked through end_session's EXIT-trap path
@@ -655,14 +1018,14 @@ prompt_container_disposition() {
 end_session() {
     local container entry running
 
-    rm -f "$SESSIONS_DIR/$CONTAINER_NAME.$$"
+    rm -f "$SESSIONS_DIR/$SESSION_CONTAINER.$$"
     prune_sessions
 
-    for entry in "$SESSIONS_DIR"/"$CONTAINER_NAME".*; do
+    for entry in "$SESSIONS_DIR"/"$SESSION_CONTAINER".*; do
         [[ -e "$entry" ]] && return 0
     done
 
-    running="$(find_running_container)"
+    running="$(run_docker ps --filter "id=$SESSION_CONTAINER" --format '{{.ID}}' | head -n 1)"
     if [[ -n "$running" ]]; then
         echo "Stopping agent container $running"
         if ! run_docker stop "$running" >/dev/null 2>&1; then
@@ -671,7 +1034,7 @@ end_session() {
         fi
     fi
 
-    container="$(find_existing_container)"
+    container="$SESSION_CONTAINER"
     [[ -n "$container" ]] || return 0
     prompt_container_disposition "$container"
 }
@@ -685,34 +1048,78 @@ run_interactive() {
     return "$rc"
 }
 
+start_and_attach_container() {
+    local container="$1"
+
+    SESSION_CONTAINER="$container"
+
+    if ! codex_control_socket_isolated "$container"; then
+        codex_control_socket_requires_new_container
+    fi
+
+    if [[ -n "$(run_docker ps --filter "id=$container" --format '{{.ID}}')" ]]; then
+        echo "Attaching to agent container $container"
+    else
+        echo "Starting existing container $container..."
+        run_docker start "$container" >/dev/null
+        print_container_version "$container"
+        print_published_ports "$container"
+        echo "Attaching to existing container..."
+    fi
+
+    if interactive_tty; then
+        run_interactive run_docker exec \
+            "${IO_ARGS[@]}" \
+            --user agent \
+            --env HOME=/home/agent \
+            --workdir /workspace \
+            --env "PATH=$CONTAINER_PATH" \
+            "$container" \
+            bash
+        exit $?
+    fi
+    exec_docker exec \
+        "${IO_ARGS[@]}" \
+        --user agent \
+        --env HOME=/home/agent \
+        --workdir /workspace \
+        --env "PATH=$CONTAINER_PATH" \
+        "$container" \
+        bash
+}
+
 build_image() {
-    local line key value
+    local key value generated_dir generated_dockerfile
     local -a build_args=()
     local -a docker_build_args=("$@")
-    local -a image_tags=(--tag "$IMAGE")
 
-    if [[ -f "$VERSIONS_ENV_FILE" ]]; then
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            line="${line%$'\r'}"
-            [[ -n "$line" && "$line" != \#* ]] || continue
+    generated_dir="$AGENT_HOME/.agent-container/generated"
+    generated_dockerfile="$generated_dir/Dockerfile.${PROFILE}.${PROFILE_HASH}"
+    mkdir -p "$generated_dir"
+    cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "$generated_dockerfile"
 
-            if [[ "$line" != *=* ]]; then
-                echo "Invalid entry in $VERSIONS_ENV_FILE: $line" >&2
-                return 1
-            fi
+    # The resolved file is already sorted and contains no executable shell
+    # syntax. Pass it only as Docker build arguments, never through eval/source.
+    while IFS=$'\t' read -r key value; do
+        [[ "$key" == "PROFILE_KIND" || "$key" == "AI_AGENT_IMAGE" || "$key" == "AI_AGENT_RUNTIME" || "$key" == "AI_AGENT_RUNTIME_COMMAND" ]] && continue
+        build_args+=(--build-arg "$key=$value")
+    done < "$PROFILE_RESOLVED_FILE"
 
-            key="${line%%=*}"
-            value="${line#*=}"
-            [[ "$key" == "AI_AGENT_IMAGE" ]] && continue
-            build_args+=(--build-arg "$key=$value")
-        done < "$VERSIONS_ENV_FILE"
-    fi
+    run_docker build \
+        --build-arg "PROJECT_VERSION=$PROJECT_VERSION" \
+        --tag "$CORE_IMAGE" \
+        -f "$AGENT_HOME/Dockerfile.core" \
+        "$AGENT_HOME"
 
     run_docker build \
         "${build_args[@]}" \
+        --build-arg "BASE_IMAGE=$CORE_IMAGE" \
+        --build-arg "PROFILE_NAME=$PROFILE" \
+        --build-arg "PROFILE_HASH=$PROFILE_HASH" \
         --build-arg "PROJECT_VERSION=$PROJECT_VERSION" \
         "${docker_build_args[@]}" \
-        "${image_tags[@]}" \
+        --tag "$IMAGE" \
+        -f "$generated_dockerfile" \
         "$AGENT_HOME"
 }
 
@@ -747,7 +1154,9 @@ update_configured_image() {
 
 confirm_current_image() {
     local response
-    local image_tag="${IMAGE##*:}"
+    # IMAGE includes the generated profile/hash suffix; compare the configured
+    # repository tag to the release instead.
+    local image_tag="${IMAGE_REPOSITORY##*:}"
 
     if [[ "$image_tag" == "$PROJECT_VERSION" ]]; then
         return
@@ -787,7 +1196,7 @@ ensure_image_exists() {
         return
     fi
 
-    echo "Docker image '$IMAGE' is not built." >&2
+    echo "Container image '$IMAGE' is not built for runtime '$CONTAINER_RUNTIME'." >&2
 
     if [[ ! -t 0 ]]; then
         echo "Run 'agent build' to build it, then try again." >&2
@@ -911,7 +1320,7 @@ forwards_require_new_container() {
     echo "This container is already created without the requested SSH forwards." >&2
     echo "Delete it and start over with the forwarding option:" >&2
     echo "  agent delete" >&2
-    echo "  agent --forward-port PORT [command...]" >&2
+    echo "  agent run PROFILE --forward-port PORT" >&2
     exit 1
 }
 
@@ -922,7 +1331,7 @@ ports_require_new_container() {
     echo >&2
     echo "Delete the container and start over with the port option:" >&2
     echo "  agent delete" >&2
-    echo "  agent -p PORT [command...]" >&2
+    echo "  agent run PROFILE -p PORT" >&2
     exit 1
 }
 
@@ -980,8 +1389,8 @@ credentials_require_new_container() {
     echo "Credential mounts can only be configured when creating a container." >&2
     echo "Stop the running workspace container, then relaunch with the credential option:" >&2
     echo "  agent stop" >&2
-    echo "  agent --credentials DIR [command...]" >&2
-    echo "  agent --credentials-ro DIR [command...]" >&2
+    echo "  agent run PROFILE --credentials DIR" >&2
+    echo "  agent run PROFILE --credentials-ro DIR" >&2
     exit 1
 }
 
@@ -989,7 +1398,7 @@ egress_limit_requires_new_container() {
     echo "The egress limit can only be configured when creating a container." >&2
     echo "Delete the existing workspace container, then relaunch with:" >&2
     echo "  agent delete" >&2
-    echo "  agent --limit-egress-to-host-port PORT[,PORT...] [command...]" >&2
+    echo "  agent run PROFILE --limit-egress-to-host-port PORT[,PORT...]" >&2
     exit 1
 }
 
@@ -1121,6 +1530,11 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
 
+        --print-profile)
+            PRINT_PROFILE=1
+            shift
+            ;;
+
         --)
             shift
             COMMAND=("$@")
@@ -1133,6 +1547,20 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$PRINT_PROFILE" == 1 ]]; then
+    printf 'profile=%s\nprofile_hash=%s\n' "$PROFILE" "$PROFILE_HASH"
+    sed 's/\t/=/' "$PROFILE_RESOLVED_FILE"
+    exit 0
+fi
+
+# 0.2 profiles replace the old command-specific entry points.  Keep this
+# explicit instead of treating them as unknown profiles so upgrades get a
+# useful migration path.
+if [[ ${#COMMAND[@]} -gt 0 ]] && [[ "${COMMAND[0]}" =~ ^(exec|codex|claude|opencode)$ ]]; then
+    echo "'agent ${COMMAND[0]}' was removed in 0.2. Use 'agent run PROFILE' to open a shell (for example: agent run dev)." >&2
+    exit 1
+fi
 
 for forward_port in "${FORWARD_PORTS[@]}"; do
     if [[ ! "$forward_port" =~ ^([0-9]+)(:([0-9]+))?$ ]]; then
@@ -1157,7 +1585,7 @@ done
 
 if [[ ${#COMMAND[@]} -gt 0 ]]; then
     case "${COMMAND[0]}" in
-        build|exec|root|stop|delete|status|list|ls|init)
+        build|root|stop|delete|status|list|ls|init|tunnel)
             if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
                 echo "Credential options cannot be used with 'agent ${COMMAND[0]}'." >&2
                 echo "They only apply when creating a new container." >&2
@@ -1173,6 +1601,8 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
 
     case "${COMMAND[0]}" in
         init)
+            run_profile_init "${COMMAND[@]:1}" || exit $?
+            [[ "$INIT_SKIP_SHORTCUTS" == 1 ]] && exit 0
             SCRIPT_PATH="$(resolve_realpath "$0")"
             BIN_DIR="$AGENT_HOME/bin"
             CURRENT_SHELL="$(current_shell_name)" || exit 1
@@ -1375,7 +1805,7 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
         list|ls)
             run_docker ps \
                 --filter "label=agent-container=true" \
-                --format 'ID: {{.ID}}	Name: {{.Names}}	Image: {{.Image}}	Status: {{.Status}}	Ports: {{.Ports}}	PWD: {{.Label "agent-workspace-path"}}'
+                --format 'ID: {{.ID}}	Name: {{.Names}}	Image: {{.Image}}	Status: {{.Status}}	Ports: {{.Ports}}	PWD: {{.Label "agent-workspace-path"}}	Profile: {{.Label "agent-profile"}}	Profile hash: {{.Label "agent-profile-hash"}}'
             exit 0
             ;;
 
@@ -1386,9 +1816,21 @@ if [[ ${#COMMAND[@]} -gt 0 ]] \
     && [[ "${COMMAND[0]}" != "codex" ]] \
     && [[ "${COMMAND[0]}" != "claude" ]] \
     && [[ "${COMMAND[0]}" != "opencode" ]]; then
-    echo "Custom commands must use 'agent exec <command...>'." >&2
-    echo "Start the workspace container with 'agent' first, if needed." >&2
+    echo "Custom commands are no longer supported; use 'agent run PROFILE' to open an interactive shell." >&2
     exit 1
+fi
+
+# A bare launch is intentionally profile-agnostic: the workspace owns one
+# reusable container, regardless of the profile that originally created it.
+# Only when none exists do we need the user to select a profile.
+if [[ ${#COMMAND[@]} -eq 0 && "$PROFILE_EXPLICIT" == 0 ]]; then
+    WORKSPACE_CONTAINER="$(find_workspace_container)"
+    if [[ -n "$WORKSPACE_CONTAINER" ]]; then
+        start_and_attach_container "$WORKSPACE_CONTAINER"
+    fi
+
+    SELECTED_PROFILE="$(choose_profile)" || exit $?
+    exec "$0" run "$SELECTED_PROFILE" "${ORIGINAL_ARGS[@]}"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1483,11 +1925,36 @@ if [[ -n "$RUNNING_CONTAINER" ]]; then
 
     echo "Use one of:"
     echo "  agent"
-    echo "  agent exec <command>"
+    echo "  agent run PROFILE"
     echo "  agent root [command]"
     echo "  agent stop"
     echo "  agent delete"
     exit 1
+fi
+
+# `run` makes changing the workspace profile an explicit, destructive choice.
+# Check stopped containers too, before asking to build the requested image.
+if [[ "$RUN_PROFILE" == 1 ]]; then
+    WORKSPACE_CONTAINER="$(find_workspace_container)"
+    if [[ -n "$WORKSPACE_CONTAINER" ]] && [[ "$WORKSPACE_CONTAINER" != "$(find_existing_container)" ]]; then
+        EXISTING_PROFILE="$(container_profile "$WORKSPACE_CONTAINER")"
+        while true; do
+            read -r -p "A '$EXISTING_PROFILE' container already exists. Use it or delete it and create '$PROFILE'? [U/d] " response || response="use"
+            case "$response" in
+                ""|[Uu]|[Uu][Ss][Ee])
+                    start_and_attach_container "$WORKSPACE_CONTAINER"
+                    ;;
+                [Dd]|[Dd][Ee][Ll][Ee][Tt][Ee])
+                    echo "Deleting existing '$EXISTING_PROFILE' container $WORKSPACE_CONTAINER"
+                    run_docker rm -f "$WORKSPACE_CONTAINER" >/dev/null
+                    break
+                    ;;
+                *)
+                    echo "Please enter 'use' or 'delete'." >&2
+                    ;;
+            esac
+        done
+    fi
 fi
 
 ensure_image_exists
@@ -1720,6 +2187,8 @@ RUN_ARGS=(
     --label "agent-container=true"
     --label "agent-workspace=${WORKSPACE_ID}"
     --label "agent-workspace-path=${WORKSPACE}"
+    --label "agent-profile=${PROFILE}"
+    --label "agent-profile-hash=${PROFILE_HASH}"
 
     --add-host "host.docker.internal:host-gateway"
     --workdir /workspace
