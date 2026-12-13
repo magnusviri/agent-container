@@ -34,7 +34,7 @@ grep -Fxq 'CLAUDE_VERSION=2.1.0' "$tmp/bash-home/profiles/dev.env"
 # A declined migration never writes a profile or renames the source.
 prepare_home "$tmp/cancel-home"
 printf 'RUBY_VERSION=3.4.1\n' > "$tmp/cancel-home/versions.env"
-printf 'n\n' | (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/cancel-home" "$root/agent" init --no-shortcuts) > /dev/null
+printf '\nn\n' | (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/cancel-home" "$root/agent" init --no-shortcuts) > /dev/null
 [[ -f "$tmp/cancel-home/versions.env" ]]
 [[ ! -e "$tmp/cancel-home/versions.env.0.1.x.bak" ]]
 [[ ! -e "$tmp/cancel-home/profiles/dev.env" ]]
@@ -58,7 +58,8 @@ prepare_home "$tmp/minimal-home"
 printf '# no optional tools\n' > "$tmp/minimal-home/versions.env"
 (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/minimal-home" "$root/agent" init --yes --no-shortcuts) > /dev/null
 grep -Fxq 'PROFILE_KIND=dev' "$tmp/minimal-home/profiles/dev.env"
-[[ "$(wc -l < "$tmp/minimal-home/profiles/dev.env")" -eq 2 ]]
+grep -Fxq 'PROFILE_VERSION=1' "$tmp/minimal-home/profiles/dev.env"
+grep -Fxq 'PARENT_PROFILE=core' "$tmp/minimal-home/profiles/dev.env"
 
 # If a user later restores a legacy file after a successful migration, refuse
 # to overwrite the original backup and leave the existing generated profile

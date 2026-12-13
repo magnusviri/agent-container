@@ -7,6 +7,7 @@ FROM ${BASE_IMAGE}
 
 ARG PROFILE_NAME
 ARG PROFILE_HASH
+ARG PROFILE_VERSION=1
 ARG PROJECT_VERSION=dev
 ARG PYTHON_VERSION=
 ARG RUBY_VERSION=
@@ -57,4 +58,5 @@ RUN set -eux; \
 LABEL org.opencontainers.image.title="agent-container" \
     org.opencontainers.image.version="${PROJECT_VERSION}" \
     org.opencontainers.image.profile="${PROFILE_NAME}" \
+    org.opencontainers.image.profile-version="${PROFILE_VERSION}" \
     org.opencontainers.image.profile-hash="${PROFILE_HASH}"

@@ -17,6 +17,8 @@ EOF
 
 (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/home" "$root/agent" init --defaults-file "$tmp/defaults.env" --yes --no-shortcuts) > "$tmp/bash.out"
 grep -Fxq 'PROFILE_KIND=dev' "$tmp/home/profiles/dev.env"
+grep -Fxq 'PROFILE_VERSION=1' "$tmp/home/profiles/dev.env"
+grep -Fxq 'PARENT_PROFILE=core' "$tmp/home/profiles/dev.env"
 grep -Fxq 'RUBY_VERSION=3.3.6' "$tmp/home/profiles/dev.env"
 grep -Fxq 'CODEX_VERSION=latest' "$tmp/home/profiles/dev.env"
 
@@ -28,11 +30,11 @@ EOF
 (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/home" "$root/agent" init --defaults-file "$tmp/project-defaults.env" --yes --no-shortcuts) > /dev/null
 grep -Fxq 'TERRAFORM_VERSION=1.10.2' "$tmp/project/.agent-container/profiles/ops.env"
 
-printf 'custom\nglobal\n\n\n\n3.4.1\n\n\n\nn\n' | (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/home" "$root/agent" init --no-shortcuts) > "$tmp/cancel.out"
+printf 'custom\nglobal\n\ncore\n\n\n\n\n\n\n\nn\n' | (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/home" "$root/agent" init --no-shortcuts) > "$tmp/cancel.out"
 [[ ! -e "$tmp/home/profiles/custom.env" ]] || { echo 'cancelled init wrote a profile' >&2; exit 1; }
 grep -Fq 'Profile creation cancelled.' "$tmp/cancel.out"
 
-printf '1\nglobal\n\n\n\n\n\n\n\ny\n' | (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/home" "$root/agent" init --no-shortcuts) > /dev/null
+printf '1\nglobal\n\n\n\n\n\n\n\n\ny\n' | (cd "$tmp/project" && HOME="$tmp/user" AI_AGENT_HOME="$tmp/home" "$root/agent" init --no-shortcuts) > /dev/null
 grep -Fxq 'PROFILE_KIND=core' "$tmp/home/profiles/core.env"
 
 pwsh_home="$tmp/pwsh-home"

@@ -495,20 +495,25 @@ function Invoke-AgentBuild {
     $generatedDirectory = Join-Path $script:AgentHome '.agent-container/generated'
     $generatedDockerfile = Join-Path $generatedDirectory "Dockerfile.$($script:Profile.Name).$($script:Profile.Hash)"
     New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
-    Copy-Item -LiteralPath (Join-Path $script:AgentHome 'profiles/templates/Dockerfile.profile') -Destination $generatedDockerfile -Force
+    $profileDockerfile = if ($script:Profile.Name -eq 'core') { Join-Path $script:AgentHome 'Dockerfile.core' } else { Join-Path $script:AgentHome "profiles/Dockerfile.$($script:Profile.Name)" }
+    if ($script:Profile.Name -ne 'core' -and -not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf)) {
+        Copy-Item -LiteralPath (Join-Path $script:AgentHome 'profiles/templates/Dockerfile.profile') -Destination $profileDockerfile
+    }
+    Copy-Item -LiteralPath $profileDockerfile -Destination $generatedDockerfile -Force
 
     foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) {
-        if ($key -in @('PROFILE_KIND', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE')) { continue }
+        if ($key -in @('PROFILE_KIND', 'PARENT_PROFILE', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE')) { continue }
         $buildArguments.Add('--build-arg')
         $buildArguments.Add("$key=$($script:Profile.Settings[$key])")
     }
 
-    $coreArguments = @('build', '--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)", '--tag', $script:CoreImage, '-f', (Join-Path $script:AgentHome 'Dockerfile.core'), $script:AgentHome)
-    Write-CommandLog $coreArguments
-    & docker @coreArguments
-    if ($LASTEXITCODE -ne 0) { throw "Container runtime core image build failed with exit code $LASTEXITCODE." }
-
-    $arguments = @('build') + $buildArguments.ToArray() + @('--build-arg', "BASE_IMAGE=$($script:CoreImage)", '--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $generatedDockerfile, $script:AgentHome)
+    if ($script:Profile.ParentName) {
+        $previousProfile = $env:AI_AGENT_PROFILE
+        try { $env:AI_AGENT_PROFILE = $script:Profile.ParentName; & $PSCommandPath build } finally { $env:AI_AGENT_PROFILE = $previousProfile }
+        if ($LASTEXITCODE -ne 0) { throw "Parent profile build failed with exit code $LASTEXITCODE." }
+    }
+    $baseArguments = if ($script:Profile.ParentName) { @('--build-arg', "BASE_IMAGE=$($script:ParentImage)") } else { @() }
+    $arguments = @('build') + $buildArguments.ToArray() + $baseArguments + @('--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $generatedDockerfile, $script:AgentHome)
     Write-CommandLog $arguments
     & docker @arguments
     if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
@@ -645,12 +650,14 @@ function Resolve-AgentProfile {
     param(
         [string] $Profile,
         [string] $AgentHome,
-        [string] $Workspace
+        [string] $Workspace,
+        [string[]] $Ancestors = @()
     )
 
     if ($Profile -notmatch '^[a-z0-9][a-z0-9_-]*$') {
         throw "Invalid profile name: $Profile"
     }
+    if ($Ancestors -contains $Profile) { throw "Profile inheritance cycle: $($Ancestors -join ' -> ') -> $Profile" }
 
     $globalProfiles = Join-Path $AgentHome 'profiles'
     $projectProfiles = Join-Path $Workspace '.agent-container/profiles'
@@ -681,7 +688,19 @@ function Resolve-AgentProfile {
         }
     }
 
-    $canonical = @("PROFILE=$Profile") + @($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" })
+    $parentProfile = $settings['PARENT_PROFILE']
+    if ($Profile -eq 'core' -and $parentProfile) { throw 'The core profile cannot have a parent profile.' }
+    if ($Profile -ne 'core' -and -not $parentProfile) { throw "Profile '$Profile' must declare PARENT_PROFILE. Select a parent with agent init or add PARENT_PROFILE=core." }
+    $parentHash = ''
+    $parentVersion = ''
+    if ($parentProfile) {
+        $parent = Resolve-AgentProfile -Profile $parentProfile -AgentHome $AgentHome -Workspace $Workspace -Ancestors ($Ancestors + $Profile)
+        $parentHash = $parent.Hash
+        $parentVersion = $parent.Version
+    }
+    $version = if ($settings['PROFILE_VERSION']) { $settings['PROFILE_VERSION'] } else { '1' }
+    if ($version -notmatch '^\d+$') { throw 'PROFILE_VERSION must be a positive integer.' }
+    $canonical = @("PROFILE=$Profile") + @($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" }) + @("PARENT_HASH=$parentHash")
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $bytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($canonical -join "`n") + "`n"))
@@ -692,6 +711,10 @@ function Resolve-AgentProfile {
     [pscustomobject]@{
         Name = $Profile
         Settings = $settings
+        ParentName = $parentProfile
+        ParentHash = $parentHash
+        ParentVersion = $parentVersion
+        Version = $version
         Hash = (-join ($bytes | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)
     }
 }
@@ -772,7 +795,7 @@ Usage: agent init [--defaults-file FILE] [--project-local] [--yes] [--no-shortcu
 Interactively creates a global profile under AI_AGENT_HOME/profiles, or a
 project profile under .agent-container/profiles with --project-local. A
 defaults file uses KEY=VALUE lines; supported init keys are PROFILE, SCOPE,
-PROFILE_KIND, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
+PROFILE_KIND, PROFILE_VERSION, PARENT_PROFILE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
 RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
 '@ | Write-Output
                 return
@@ -797,6 +820,10 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         $scopeDefault = if ($projectLocal) { 'project' } else { 'global' }
         $values['SCOPE'] = Read-Host "Write scope (global or project) [$scopeDefault]"
         if (-not $values['SCOPE']) { $values['SCOPE'] = $scopeDefault }
+        if ($values['PROFILE'] -ne 'core') {
+            $values['PARENT_PROFILE'] = Read-Host 'Parent profile [core]'
+            if (-not $values['PARENT_PROFILE']) { $values['PARENT_PROFILE'] = 'core' }
+        }
         foreach ($prompt in @(
             @('AI_AGENT_RUNTIME', 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'),
             @('CODEX_VERSION', 'Codex version (blank to skip)'),
@@ -829,15 +856,22 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
     if ($profileName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid profile name: $profileName" }
     $scope = if ($values['SCOPE']) { $values['SCOPE'] } elseif ($projectLocal) { 'project' } else { 'global' }
     if ($scope -notin @('global', 'project')) { throw 'SCOPE must be global or project.' }
+    $targetDirectory = if ($scope -eq 'project') { Join-Path $Workspace '.agent-container/profiles' } else { Join-Path $AgentHome 'profiles' }
     if (-not $values['PROFILE_KIND']) { $values['PROFILE_KIND'] = $profileName }
+    if ($profileName -ne 'core' -and -not $values['PARENT_PROFILE']) { $values['PARENT_PROFILE'] = 'core' }
+    $existingProfilePath = Join-Path $targetDirectory "$profileName.env"
+    if (-not $values['PROFILE_VERSION'] -and (Test-Path -LiteralPath $existingProfilePath -PathType Leaf)) {
+        $existingVersion = (Get-Content -LiteralPath $existingProfilePath | Where-Object { $_ -match '^PROFILE_VERSION=(\d+)$' } | Select-Object -First 1)
+        $values['PROFILE_VERSION'] = if ($existingVersion) { ([int]($existingVersion -replace '^PROFILE_VERSION=', '') + 1).ToString() } else { '1' }
+    }
+    if (-not $values['PROFILE_VERSION']) { $values['PROFILE_VERSION'] = '1' }
     if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = 'docker' }
     if ($values['AI_AGENT_RUNTIME'] -notin @('docker', 'podman', 'custom', 'rancher-desktop', 'colima', 'orbstack')) {
         throw 'AI_AGENT_RUNTIME must be docker, podman, or custom.'
     }
     if ($values['AI_AGENT_RUNTIME'] -eq 'custom' -and -not $values['AI_AGENT_RUNTIME_COMMAND']) { throw 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' }
-    $targetDirectory = if ($scope -eq 'project') { Join-Path $Workspace '.agent-container/profiles' } else { Join-Path $AgentHome 'profiles' }
     Write-Output "Profile summary: $profileName ($scope)"
-    foreach ($key in 'PROFILE_KIND', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') {
+    foreach ($key in 'PROFILE_KIND', 'PROFILE_VERSION', 'PARENT_PROFILE', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') {
         if ($values[$key]) { Write-Output "  $key=$($values[$key])" }
     }
     if (-not $assumeYes -and (Read-Host 'Write this profile? [y/N]') -notmatch '^[Yy](es)?$') {
@@ -846,11 +880,18 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
     }
     $null = New-Item -ItemType Directory -Force -Path $targetDirectory
     $profilePath = Join-Path $targetDirectory "$profileName.env"
-    $contents = @('# Generated by agent init. Edit values or rerun init to update.', "PROFILE_KIND=$($values['PROFILE_KIND'])")
+    $contents = @('# Generated by agent init. Edit values or rerun init to update.', "PROFILE_KIND=$($values['PROFILE_KIND'])", "PROFILE_VERSION=$($values['PROFILE_VERSION'])")
+    if ($profileName -ne 'core') { $contents += "PARENT_PROFILE=$($values['PARENT_PROFILE'])" }
     foreach ($key in 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION') {
         if ($values[$key]) { $contents += "$key=$($values[$key])" }
     }
     Set-Content -LiteralPath $profilePath -Value $contents -Encoding ASCII
+    if ($profileName -ne 'core') {
+        $profileDockerfile = Join-Path $targetDirectory "Dockerfile.$profileName"
+        if (-not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'profiles/templates/Dockerfile.profile') -PathType Leaf)) {
+            Copy-Item -LiteralPath (Join-Path $AgentHome 'profiles/templates/Dockerfile.profile') -Destination $profileDockerfile
+        }
+    }
     Write-Output "Wrote profile: $profilePath"
     if ($legacyMigration) { Backup-LegacyVersions $legacyPath }
 }
@@ -932,8 +973,8 @@ try {
         & $script:RuntimeExecutable @args
     }
     $script:ImageRepository = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } elseif ($profileImage) { $profileImage } else { "agent-container:$($script:ProjectVersion)" }
-    $script:CoreImage = "$($script:ImageRepository)-core"
-    $script:Image = "$($script:ImageRepository)-$($script:Profile.Name)-$($script:Profile.Hash)"
+    $script:Image = "$($script:ImageRepository)-$($script:Profile.Name)-v$($script:Profile.Version)-$($script:Profile.Hash)"
+    $script:ParentImage = if ($script:Profile.ParentName) { "$($script:ImageRepository)-$($script:Profile.ParentName)-v$($script:Profile.ParentVersion)-$($script:Profile.ParentHash)" } else { $null }
     $script:LatestImage = $null
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     $hashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($script:Workspace))
@@ -1034,6 +1075,11 @@ try {
     if ($PrintProfile) {
         Write-Output "profile=$($script:Profile.Name)"
         Write-Output "profile_hash=$($script:Profile.Hash)"
+        Write-Output "profile_version=$($script:Profile.Version)"
+        if ($script:Profile.ParentName) {
+            Write-Output "parent_profile=$($script:Profile.ParentName)"
+            Write-Output "parent_hash=$($script:Profile.ParentHash)"
+        }
         foreach ($key in $script:Profile.Settings.Keys | Sort-Object) {
             Write-Output "$key=$($script:Profile.Settings[$key])"
         }

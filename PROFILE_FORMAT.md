@@ -18,6 +18,13 @@ Later values replace only the matching key, leaving all other earlier settings
 intact. The committed generator inputs include `core`, `dev`, and `ops`
 presets. They intentionally contain no fixed image or tool selections.
 
+Every non-`core` profile must set `PARENT_PROFILE` to an existing profile.
+`core` is the root and can include coding-agent tools directly. A coding-agent
+profile can inherit from `core`, and `dev` or `ops` can inherit from that
+profile. Parent cycles are rejected. `PROFILE_VERSION` is an editable positive
+integer; `init` starts it at 1 and increments it when updating a profile unless
+you explicitly supply a version.
+
 Set `AI_AGENT_PROFILE` to choose a profile (default: `core`). `AI_AGENT_IMAGE`
 still has highest precedence over a profile's optional `AI_AGENT_IMAGE` value.
 `AI_AGENT_RUNTIME` selects the host runtime for that profile: `docker` (the
@@ -32,10 +39,8 @@ Bash and PowerShell.
 
 ## Image layers
 
-`agent build` first builds `Dockerfile.core`, the common Git, SSH, shell, and
-launcher layer, then copies `profiles/templates/Dockerfile.profile` to
-`AI_AGENT_HOME/.agent-container/generated/` for the selected profile. The
-generated image inherits from the matching core tag. Its tag includes the
-profile name and hash, and its OCI labels record the profile name, hash, and
-project version. Consequently a tool/version change selects a distinct image
-rather than reusing an image built for an older profile.
+`agent build` builds parents before their children. Core uses the editable
+`Dockerfile.core`; each non-core profile gets an editable
+`profiles/Dockerfile.<profile>` from the template on init or first build. Its
+Dockerfile inherits from the resolved parent's versioned image. Image tags and
+OCI labels include the profile name, profile version, and content hash.

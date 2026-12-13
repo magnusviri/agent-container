@@ -10,6 +10,14 @@ more and more. I was already thinking of splitting up the images, but then I sta
 use Blender MCP, and I wanted to use Ghidra and REA, and all that pushed me to actually
 go through with it.
 
+Not all, but a lot of this project is vibe coded. Because I'm publishing it, I try to
+examine most of it, but it moves so fast I just have to throw in the towel at some point
+or else I wont get anything else done. I am putting in a lot of thought and I use this
+a lot, so it isn't just a pile of slop.
+
+This project has only been tested on macOS. Linux should just work. Windows users are at
+the mercy of the AI generated PowerShell code (I don't know PowerShell).
+
 ## Requirements
 
 Install a Docker-compatible runtime and ensure its container engine is running. Linux
@@ -17,9 +25,6 @@ and macOS also need Bash, Git, and either `sha256sum` (common on Linux) or `shas
 (included with macOS). Windows needs Windows PowerShell 5.1 or PowerShell 7, Git, and
 a Linux-container runtime. Automatic SSH-port selection requires one of `lsof`, `ss`,
 or `nc` on those hosts.
-
-This project has only been tested on macOS. Linux should just work. Windows users are at
-the mercy of the AI generated PowerShell code (I don't know PowerShell).
 
 ## Install
 
@@ -44,10 +49,12 @@ Open a new PowerShell or Command Prompt after initialization.
 
 ## Profiles and generated images
 
-The default `core` profile is intentionally small: it provides the shared Git,
-shell, network, and SSH essentials. Profiles add only the coding-agent CLIs,
-language runtimes, and operations tooling selected for that profile. The
-built-in preset inputs are `core`, `dev`, and `ops`.
+`core` is the editable root profile: it provides the shared Git, shell,
+network, and SSH essentials and may also contain coding-agent CLIs. Every
+other profile selects an editable parent profile. A coding-agent profile
+normally inherits from `core`, while `dev` and `ops` can inherit from that
+coding-agent profile (or directly from `core`). The built-in preset inputs are
+`core`, `dev`, and `ops`.
 
 Profiles are `.env` files containing literal `UPPERCASE_KEY=value` entries.
 For a profile such as `dev`, values are resolved in this order:
@@ -84,10 +91,12 @@ profile-scoped commands, or use `agent run PROFILE` to select one explicitly.
 `agent --print-profile` shows the resolved profile and its deterministic hash. See
 [PROFILE_FORMAT.md](PROFILE_FORMAT.md) for the complete format.
 
-Each build first produces the core image, then generates a profile Dockerfile
-that inherits from it. Final image tags and OCI labels include the profile name
-and content hash. Changing a selected tool or version therefore selects a new
-image and container identity instead of reusing an older profile.
+Each build produces the complete parent chain before building the selected
+profile. Core uses the editable `Dockerfile.core`; other profiles use editable
+`profiles/Dockerfile.<profile>` files. Final image tags and OCI labels include
+the profile name, `PROFILE_VERSION`, and content hash. `init` starts versions
+at 1 and increments an existing profile's version when it is updated, so a
+profile change selects a new image and container identity.
 
 The selected runtime is stored as `AI_AGENT_RUNTIME` in the generated profile.
 Set it to `docker`, `podman`, or `custom`; custom profiles also set
