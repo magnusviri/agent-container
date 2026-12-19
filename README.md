@@ -155,10 +155,14 @@ offers to build it. Use `agent build PROFILE` in automation. The release
 version is stored in [VERSION](VERSION); generated images record it in the
 `org.opencontainers.image.version` label alongside profile metadata.
 
-`AI_AGENT_IMAGE` selects the image repository/tag prefix used for generated
-core and profile images; it has precedence over an `AI_AGENT_IMAGE` setting in
-a resolved profile. `AI_AGENT_HOME` selects where global profiles and
-persistent agent state live (default: `~/.agent-container`).
+`AI_AGENT_VERSION` selects the agent-container release version used for the
+default generated-image tag and OCI version label. It defaults to the checked
+out `VERSION` value, so a one-off build can target another release with
+`AI_AGENT_VERSION=0.2.0 agent build dev`. `AI_AGENT_IMAGE` selects the image
+repository/tag prefix used for generated core and profile images; it has
+precedence over an `AI_AGENT_IMAGE` setting in a resolved profile.
+`AI_AGENT_HOME` selects where global profiles and persistent agent state live
+(default: `~/.agent-container`).
 
 ## 0.1.x migration
 

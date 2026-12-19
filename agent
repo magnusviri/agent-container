@@ -20,6 +20,15 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
     exit 1
 fi
 
+# A launcher checkout supplies the default release tag, while callers can
+# deliberately select another compatible agent-container release. Keep this
+# distinct from AI_AGENT_IMAGE, which selects the image repository/tag prefix.
+AGENT_VERSION="${AI_AGENT_VERSION:-$PROJECT_VERSION}"
+if [[ ! "$AGENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+    echo "Invalid agent container version: $AGENT_VERSION" >&2
+    exit 1
+fi
+
 SSH_HOST_PORT="${AI_AGENT_SSH_PORT:-}"
 FORWARD_PORTS=()
 
@@ -217,7 +226,7 @@ fi
 # selected tool/version changes PROFILE_HASH and therefore selects a new tag.
 # Keep AI_AGENT_IMAGE as the repository/tag prefix for compatibility with
 # existing callers, rather than treating it as the final generated image.
-IMAGE_REPOSITORY="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$PROJECT_VERSION}}"
+IMAGE_REPOSITORY="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$AGENT_VERSION}}"
 IMAGE="${IMAGE_REPOSITORY}-${PROFILE}-v${PROFILE_VERSION}-${PROFILE_HASH}"
 PARENT_IMAGE="${IMAGE_REPOSITORY}-${PARENT_PROFILE}-v${PARENT_VERSION}-${PARENT_HASH}"
 
@@ -529,10 +538,16 @@ Environment:
         ~/.agent-container
 
   AI_AGENT_IMAGE
-      Docker image to run.
+      Image repository/tag prefix for generated profile images.
 
       Default:
         agent-container:VERSION
+
+  AI_AGENT_VERSION
+      Agent container release version. This controls the default image tag and
+      the version label added when the profile image is built.
+
+      Default: the VERSION file in AI_AGENT_HOME
 
   AI_AGENT_SSH_PORT
       Preferred host SSH port when --forward-port is used.
@@ -1208,7 +1223,7 @@ build_image() {
         "${parent_build_args[@]}" \
         --build-arg "PROFILE_NAME=$PROFILE" \
         --build-arg "PROFILE_HASH=$PROFILE_HASH" \
-        --build-arg "PROJECT_VERSION=$PROJECT_VERSION" \
+        --build-arg "PROJECT_VERSION=$AGENT_VERSION" \
         "${docker_build_args[@]}" \
         --tag "$IMAGE" \
         -f "$generated_dockerfile" \
@@ -1217,7 +1232,7 @@ build_image() {
 
 update_configured_image() {
     local temporary_file line
-    local image_setting="AI_AGENT_IMAGE=agent-container:$PROJECT_VERSION"
+    local image_setting="AI_AGENT_IMAGE=agent-container:$AGENT_VERSION"
     local updated=0
 
     mkdir -p "$AGENT_HOME"
@@ -1250,17 +1265,17 @@ confirm_current_image() {
     # repository tag to the release instead.
     local image_tag="${IMAGE_REPOSITORY##*:}"
 
-    if [[ "$image_tag" == "$PROJECT_VERSION" ]]; then
+    if [[ "$image_tag" == "$AGENT_VERSION" ]]; then
         return
     fi
 
     if [[ ! -t 0 ]]; then
-        echo "Configured image '$IMAGE' does not match the current release '$PROJECT_VERSION'." >&2
-        echo "Run interactively to confirm building it, or use AI_AGENT_IMAGE=agent-container:$PROJECT_VERSION." >&2
+        echo "Configured image '$IMAGE' does not match the selected release '$AGENT_VERSION'." >&2
+        echo "Run interactively to confirm building it, or use AI_AGENT_IMAGE=agent-container:$AGENT_VERSION." >&2
         return 1
     fi
 
-    echo "Configured image '$IMAGE' does not match the current release '$PROJECT_VERSION'." >&2
+    echo "Configured image '$IMAGE' does not match the selected release '$AGENT_VERSION'." >&2
     if ! read -r -p "Build the configured image anyway? [y/N] " response; then
         echo >&2
         return 1
@@ -1271,7 +1286,7 @@ confirm_current_image() {
             return
             ;;
         *)
-            IMAGE="agent-container:$PROJECT_VERSION"
+            IMAGE="agent-container:$AGENT_VERSION"
             update_configured_image || {
                 echo "Unable to update $VERSIONS_ENV_FILE." >&2
                 return 1
@@ -1642,7 +1657,7 @@ done
 
 if [[ "$PRINT_PROFILE" == 1 ]]; then
     printf 'profile=%s\nprofile_hash=%s\n' "$PROFILE" "$PROFILE_HASH"
-    printf 'profile_version=%s\n' "$PROFILE_VERSION"
+    printf 'profile_version=%s\nagent_version=%s\n' "$PROFILE_VERSION" "$AGENT_VERSION"
     [[ -n "$PARENT_PROFILE" ]] && printf 'parent_profile=%s\nparent_hash=%s\n' "$PARENT_PROFILE" "$PARENT_HASH"
     sed 's/\t/=/' "$PROFILE_RESOLVED_FILE"
     exit 0

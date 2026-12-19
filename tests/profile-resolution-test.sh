@@ -41,6 +41,19 @@ bash_two="$(run_bash)"
 grep -Fxq 'RUBY_VERSION=3.4.0' <<< "$bash_one"
 grep -Fxq 'NODE_VERSION=22.1.0' <<< "$bash_one"
 
+selected_version='9.8.7'
+selected_bash="$(cd "$tmp/project" && AI_AGENT_HOME="$tmp/home" AI_AGENT_VERSION="$selected_version" "$root/agent" --print-profile)"
+grep -Fxq "agent_version=$selected_version" <<< "$selected_bash"
+
+selected_ps="$(cd "$tmp/project" && AI_AGENT_HOME="$tmp/home" AI_AGENT_VERSION="$selected_version" pwsh -NoLogo -NoProfile -File "$root/agent.ps1" --print-profile)"
+[[ "$selected_bash" == "$selected_ps" ]] || { echo 'Bash and PowerShell selected-version resolution differ' >&2; exit 1; }
+
+if (cd "$tmp/project" && AI_AGENT_HOME="$tmp/home" AI_AGENT_VERSION='not-a-version' "$root/agent" --print-profile 2> "$tmp/version-error"); then
+    echo 'Invalid agent version succeeded' >&2
+    exit 1
+fi
+grep -Fq 'Invalid agent container version: not-a-version' "$tmp/version-error"
+
 ps_one="$(run_ps)"
 [[ "$bash_one" == "$ps_one" ]] || { echo 'Bash and PowerShell profile resolution differ' >&2; diff -u <(printf '%s\n' "$bash_one") <(printf '%s\n' "$ps_one"); exit 1; }
 

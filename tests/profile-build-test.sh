@@ -31,6 +31,11 @@ run_build() {
         AI_AGENT_HOME="$tmp/home" AI_AGENT_PROFILE="$1" "$root/agent" build)
 }
 
+run_build_with_version() {
+    (cd "$tmp/project" && PATH="$tmp/bin:$PATH" FAKE_DOCKER_LOG="$tmp/docker.log" \
+        AI_AGENT_HOME="$tmp/home" AI_AGENT_PROFILE="$1" AI_AGENT_VERSION="$2" "$root/agent" build)
+}
+
 run_build dev
 dev_profile="$tmp/home/.agent-container/generated/"
 generated="$(find "$dev_profile" -name 'Dockerfile.dev.*' -type f)"
@@ -50,6 +55,12 @@ grep -Fq -- '--build-arg TERRAFORM_VERSION=1.9.0' "$tmp/docker.log"
 grep -Fq -- '--build-arg RUBY_VERSION=3.3.0' "$tmp/docker.log" && {
     echo 'ops build unexpectedly selected dev language tooling' >&2; exit 1;
 }
+
+: > "$tmp/docker.log"
+run_build_with_version dev 9.8.7
+grep -Fq -- '--tag agent-container:9.8.7-core-v1-' "$tmp/docker.log"
+grep -Fq -- '--build-arg BASE_IMAGE=agent-container:9.8.7-core-v1-' "$tmp/docker.log"
+grep -Fq -- '--build-arg PROJECT_VERSION=9.8.7' "$tmp/docker.log"
 
 grep -Fq 'org.opencontainers.image.profile-hash' "$root/profiles/templates/Dockerfile.profile"
 grep -Fq 'org.opencontainers.image.profile' "$root/profiles/templates/Dockerfile.profile"

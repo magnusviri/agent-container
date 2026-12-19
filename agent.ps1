@@ -194,10 +194,16 @@ Environment:
         ~/.agent-container
 
   AI_AGENT_IMAGE
-      Docker image to run.
+      Image repository/tag prefix for generated profile images.
 
       Default:
-        agent-container:latest
+        agent-container:VERSION
+
+  AI_AGENT_VERSION
+      Agent container release version. This controls the default image tag and
+      the version label added when the profile image is built.
+
+      Default: the VERSION file in AI_AGENT_HOME
 
   AI_AGENT_SSH_PORT
       Preferred host SSH port when --forward-port is used.
@@ -555,7 +561,7 @@ function Invoke-AgentBuild {
         if ($LASTEXITCODE -ne 0) { throw "Parent profile build failed with exit code $LASTEXITCODE." }
     }
     $baseArguments = if ($script:Profile.ParentName) { @('--build-arg', "BASE_IMAGE=$($script:ParentImage)") } else { @() }
-    $arguments = @('build') + $buildArguments.ToArray() + $baseArguments + @('--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:ProjectVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $generatedDockerfile, $script:AgentHome)
+    $arguments = @('build') + $buildArguments.ToArray() + $baseArguments + @('--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $generatedDockerfile, $script:AgentHome)
     Write-CommandLog $arguments
     & docker @arguments
     if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
@@ -952,6 +958,10 @@ try {
     if ($script:ProjectVersion -notmatch '^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$') {
         throw "Invalid project version in ${versionFile}: $($script:ProjectVersion)"
     }
+    $script:AgentVersion = if ($env:AI_AGENT_VERSION) { $env:AI_AGENT_VERSION } else { $script:ProjectVersion }
+    if ($script:AgentVersion -notmatch '^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$') {
+        throw "Invalid agent container version: $($script:AgentVersion)"
+    }
     $script:VerboseLogging = $env:AI_AGENT_VERBOSE -eq '1'
     $script:SshHostPort = $env:AI_AGENT_SSH_PORT
     $script:Workspace = (Get-Item -LiteralPath (Get-Location).Path).FullName
@@ -1014,7 +1024,7 @@ try {
     function docker {
         & $script:RuntimeExecutable @args
     }
-    $script:ImageRepository = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } elseif ($profileImage) { $profileImage } else { "agent-container:$($script:ProjectVersion)" }
+    $script:ImageRepository = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } elseif ($profileImage) { $profileImage } else { "agent-container:$($script:AgentVersion)" }
     $script:Image = "$($script:ImageRepository)-$($script:Profile.Name)-v$($script:Profile.Version)-$($script:Profile.Hash)"
     $script:ParentImage = if ($script:Profile.ParentName) { "$($script:ImageRepository)-$($script:Profile.ParentName)-v$($script:Profile.ParentVersion)-$($script:Profile.ParentHash)" } else { $null }
     $script:LatestImage = $null
@@ -1118,6 +1128,7 @@ try {
         Write-Output "profile=$($script:Profile.Name)"
         Write-Output "profile_hash=$($script:Profile.Hash)"
         Write-Output "profile_version=$($script:Profile.Version)"
+        Write-Output "agent_version=$($script:AgentVersion)"
         if ($script:Profile.ParentName) {
             Write-Output "parent_profile=$($script:Profile.ParentName)"
             Write-Output "parent_hash=$($script:Profile.ParentHash)"
