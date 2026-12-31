@@ -16,7 +16,10 @@ the resolver applies files in this exact order:
 
 Later values replace only the matching key, leaving all other earlier settings
 intact. The committed generator inputs include `core`, `dev`, and `ops`
-presets. They intentionally contain no fixed image or tool selections.
+presets. Core selects `NODE_VERSION=latest` and `CODEX_VERSION=latest`;
+other presets inherit the resulting installation through their parent images.
+Override these values in a core profile file to pin versions. An empty value
+disables that selection; Codex installation requires a non-empty Node version.
 
 Every non-`core` profile must set `PARENT_PROFILE` to an existing profile.
 `core` is the root and can include coding-agent tools directly. A coding-agent

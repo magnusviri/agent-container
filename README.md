@@ -50,7 +50,7 @@ Open a new PowerShell or Command Prompt after initialization.
 ## Profiles and generated images
 
 `core` is the editable root profile: it provides the shared Git, shell,
-network, and SSH essentials and may also contain coding-agent CLIs. Every
+network, and SSH essentials, plus Codex and its Node.js runtime. Every
 other profile selects an editable parent profile. A coding-agent profile
 normally inherits from `core`, while `dev` and `ops` can inherit from that
 coding-agent profile (or directly from `core`). The built-in preset inputs are
@@ -62,6 +62,11 @@ For a profile such as `dev`, values are resolved in this order:
 1. `AI_AGENT_HOME/profiles/presets/dev.env`
 2. `AI_AGENT_HOME/profiles/dev.env`
 3. `.agent-container/profiles/dev.env` in the project
+
+The core preset installs the latest Node.js and Codex; descendant profiles inherit
+them through their parent image. Pin either version in a core override and rebuild
+the profile to change the shared installation. Existing containers must be replaced
+to use the rebuilt image.
 
 Later files override only matching keys. This allows a project to pin Ruby
 without losing the rest of a global development profile:

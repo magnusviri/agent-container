@@ -42,6 +42,8 @@ generated="$(find "$dev_profile" -name 'Dockerfile.dev.*' -type f)"
 [[ -f "$generated" ]]
 cmp -s "$root/profiles/templates/Dockerfile.profile" "$generated"
 grep -Fq -- "--tag agent-container:${version}-core-v1-" "$tmp/docker.log"
+grep -Fq -- "--build-arg NODE_VERSION=latest" "$tmp/docker.log"
+grep -Fq -- "--build-arg CODEX_VERSION=latest" "$tmp/docker.log"
 grep -Fq -- "--build-arg BASE_IMAGE=agent-container:${version}-core-v1-" "$tmp/docker.log"
 grep -Fq -- '-f /tmp/' "$tmp/docker.log"
 grep -Fq -- '--build-arg RUBY_VERSION=3.3.0' "$tmp/docker.log"
