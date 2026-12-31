@@ -124,7 +124,7 @@ choose_profile() {
         ((index++))
     done
 
-    if [[ ! -t 0 || ! -t 1 ]]; then
+    if [[ ! -t 0 || ! -t 3 ]]; then
         echo "Run 'agent run PROFILE' to choose a profile in a non-interactive shell." >&2
         return 1
     fi
@@ -2032,7 +2032,9 @@ if [[ ${#COMMAND[@]} -eq 0 && "$PROFILE_EXPLICIT" == 0 ]]; then
         start_and_attach_container "$WORKSPACE_CONTAINER"
     fi
 
-    SELECTED_PROFILE="$(choose_profile)" || exit $?
+    # Preserve the caller's stdout for the terminal check: command substitution
+    # connects the picker's stdout to a pipe so its selection can be captured.
+    { SELECTED_PROFILE="$(choose_profile)" || exit $?; } 3>&1
     exec "$0" run "$SELECTED_PROFILE" "${ORIGINAL_ARGS[@]}"
 fi
 

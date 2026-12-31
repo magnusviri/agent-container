@@ -59,6 +59,24 @@ FAKE_EXISTING_PROFILE=ops run_agent >/dev/null
 grep -Fq -- 'start existing-container' "$tmp/docker.log"
 grep -Fq -- 'exec --interactive' "$tmp/docker.log"
 
+# A bare launch with a terminal prompts for a profile; redirected output does not.
+: > "$tmp/docker.log"
+# Keep the pseudo-terminal open while the launcher processes the answers.
+# shellcheck disable=SC2016 # Variables are expanded by the shell started by script.
+{ printf 'dev\ny\n'; sleep 3; } | env TEST_PROJECT="$tmp/project" TEST_ROOT="$root" \
+    AI_AGENT_HOME="$tmp/home" FAKE_DOCKER_LOG="$tmp/docker.log" PATH="$tmp/bin:$PATH" \
+    script -q -e -c 'cd "$TEST_PROJECT" && "$TEST_ROOT/agent"' /dev/null > "$tmp/interactive.out" || {
+        cat "$tmp/interactive.out" >&2
+        exit 1
+    }
+grep -Fq 'Profile:' "$tmp/interactive.out"
+grep -Fq -- 'label=agent-profile=dev' "$tmp/docker.log"
+if run_agent >"$tmp/noninteractive.out" 2>&1; then
+    echo 'non-interactive bare launch unexpectedly succeeded' >&2
+    exit 1
+fi
+grep -Fq 'non-interactive shell' "$tmp/noninteractive.out"
+
 # A different explicit profile offers the existing type instead of silently
 # creating another workspace container.
 : > "$tmp/docker.log"
