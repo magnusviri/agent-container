@@ -48,9 +48,7 @@ RUN useradd -m -s /bin/bash agent \
 
 WORKDIR /workspace
 COPY agent-entrypoint agent-config-audit ralph /usr/local/bin/
-COPY AGENTS-RALPH.md /usr/local/share/ralph/AGENTS-RALPH.md
-COPY AGENTS-CONTAINER.md /usr/local/share/agent-container/AGENTS.md
-RUN chmod 0755 /usr/local/bin/agent-entrypoint /usr/local/bin/agent-config-audit /usr/local/bin/ralph
+RUN chmod 0755 /usr/local/bin/agent-entrypoint
 
 ARG PROJECT_VERSION=dev
 ARG PROFILE_VERSION=1
