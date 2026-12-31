@@ -152,7 +152,7 @@ in Bash/Zsh or `Set-Location (agent cd CONTAINER_ID)` in PowerShell.
 
 Builds are optional: when a selected image is absent, an interactive launch
 offers to build it. Use `agent build PROFILE` in automation. The release
-version is stored in [VERSION](VERSION); generated images record it in the
+version is stored in [VERSION](VERSION) and shown by `agent --version`; generated images record it in the
 `org.opencontainers.image.version` label alongside profile metadata.
 
 `AI_AGENT_VERSION` selects the agent-container release version used for the

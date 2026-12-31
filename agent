@@ -20,6 +20,11 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
     exit 1
 fi
 
+if [[ "${1:-}" == --version ]]; then
+    printf 'agent %s\n' "$PROJECT_VERSION"
+    exit 0
+fi
+
 # A launcher checkout supplies the default release tag, while callers can
 # deliberately select another compatible agent-container release. Keep this
 # distinct from AI_AGENT_IMAGE, which selects the image repository/tag prefix.
@@ -563,6 +568,9 @@ Options:
       and rerun as-is, plus notes about launcher decisions.
 
       Output goes to stderr.
+
+  --version
+      Show the launcher release version.
 
   -h, --help
       Show this help.
@@ -1672,6 +1680,11 @@ while [[ $# -gt 0 ]]; do
 
             DOCKER_ARGS+=("$2")
             shift 2
+            ;;
+
+        --version)
+            printf 'agent %s\n' "$PROJECT_VERSION"
+            exit 0
             ;;
 
         -h|--help)

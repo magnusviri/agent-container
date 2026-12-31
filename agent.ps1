@@ -183,6 +183,9 @@ Options:
 
       Output goes to stderr.
 
+  --version
+      Show the launcher release version.
+
   -h, --help
       Show this help.
 
@@ -958,6 +961,10 @@ try {
     if ($script:ProjectVersion -notmatch '^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$') {
         throw "Invalid project version in ${versionFile}: $($script:ProjectVersion)"
     }
+    if ($Arguments.Count -and $Arguments[0] -eq '--version') {
+        Write-Output "agent $($script:ProjectVersion)"
+        exit 0
+    }
     $script:AgentVersion = if ($env:AI_AGENT_VERSION) { $env:AI_AGENT_VERSION } else { $script:ProjectVersion }
     if ($script:AgentVersion -notmatch '^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$') {
         throw "Invalid agent container version: $($script:AgentVersion)"
@@ -975,7 +982,7 @@ try {
             $candidate = $Arguments[$scan]
             if ($candidate -in @('-p', '--port', '--ssh-port', '--forward-port', '--limit-egress-to-host-port', '--credentials', '--credentials-ro', '--docker-arg')) {
                 $scan += 2
-            } elseif ($candidate -in @('-v', '--verbose', '-h', '--help', '--print-profile')) {
+            } elseif ($candidate -in @('-v', '--verbose', '-h', '--help', '--version', '--print-profile')) {
                 $scan++
             } elseif ($candidate -eq '--' -or $candidate -in $legacyCommands) {
                 break
@@ -1099,6 +1106,7 @@ try {
                 $DockerRunArguments.Add($Arguments[$index]); continue
             }
             '^--print-profile$' { $PrintProfile = $true; continue }
+            '^--version$' { Write-Output "agent $($script:ProjectVersion)"; exit 0 }
             '^(-h|--help)$' { Show-Usage; exit 0 }
             '^--$' {
                 for ($index++; $index -lt $Arguments.Count; $index++) { $Command.Add($Arguments[$index]) }
