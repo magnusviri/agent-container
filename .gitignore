@@ -6,6 +6,3 @@
 !.config/opencode/AGENTS.md
 .local/share/opencode/*
 .DS_Store
-versions.env
-/tasks.json
-/progress.md
