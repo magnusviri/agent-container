@@ -11,6 +11,7 @@ function Show-Usage {
 Usage:
   agent [options] [IMAGE]
   agent init
+  agent image [--defaults-file FILE] [--yes]
   agent upgrade
   agent build [IMAGE] [docker-build-options...]
   agent root [command...]
@@ -45,17 +46,13 @@ Behavior:
       Start an interactive shell in a configured image (such as dev or ops).
       Without IMAGE, the core image is used.
 
-  agent init
-      Interactively create or update an image, then configure the
-      launcher itself. Use --defaults-file FILE --yes for unattended setup,
-      and --no-shortcuts when automation should only generate the image configuration.
-      Image configurations are stored in AI_AGENT_HOME/images.
-      If the core image and its Dockerfile already exist, image creation
-      is skipped and PowerShell integration is still configured.
+  agent image [--defaults-file FILE] [--yes]
+      Create or update an image configuration in AI_AGENT_HOME/images.
+      If versions.env exists, preview and migrate its supported values.
+      Use --defaults-file FILE --yes for unattended setup.
 
-      If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
-      values, requires confirmation, writes the dev image, and renames it to
-      versions.env.0.1.x.bak.
+  agent init
+      Configure the launcher and PowerShell integration.
 
       Adds the launcher directory to PATH:
 
@@ -686,9 +683,11 @@ try {
         & $upgradeScript -Upgrade -AgentHome $script:AgentHome
         exit $LASTEXITCODE
     }
-    & $upgradeScript -Check -Upgrade -AgentHome $script:AgentHome
-    if ($LASTEXITCODE -eq 10) { exit 0 }
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (-not ($Arguments.Count -and $Arguments[0] -in @('init', 'image'))) {
+        & $upgradeScript -Check -Upgrade -AgentHome $script:AgentHome
+        if ($LASTEXITCODE -eq 10) { exit 0 }
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
     $versionFile = Join-Path $script:AgentHome 'VERSION'
     if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
         throw "Project version file is missing: $versionFile"
@@ -709,7 +708,7 @@ try {
     $script:SshHostPort = $env:AI_AGENT_SSH_PORT
     $script:Workspace = (Get-Item -LiteralPath (Get-Location).Path).FullName
     $requestedImage = if ($env:AI_AGENT_IMAGE_NAME) { $env:AI_AGENT_IMAGE_NAME } else { 'core' }
-    $legacyCommands = @('init', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
+    $legacyCommands = @('init', 'image', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
     if ($Arguments.Count -and $Arguments[0] -match '^-') {
         # Options precede the image in the documented form (`agent -p 3000 dev`).
         # Skip option values while looking for that positional image.
@@ -887,14 +886,20 @@ try {
     if ($builtIn -in @('exec', 'codex', 'claude', 'opencode')) {
         throw "'agent $builtIn' was removed in 0.2. Use 'agent [IMAGE]' to open a shell (for example: agent dev)."
     }
+    if ($builtIn -eq 'image') {
+        if ($CredentialsRequested) { throw "Credential options cannot be used with agent image." }
+        if ($LimitEgressToHostPorts) { throw "The egress limit cannot be used with agent image." }
+        $imageArguments = if ($Command.Count -gt 1) { $Command.GetRange(1, $Command.Count - 1).ToArray() } else { @() }
+        Invoke-ImageInit -InitArguments $imageArguments -AgentHome $script:AgentHome
+        exit 0
+    }
     if ($builtIn -eq 'init') {
         if ($CredentialsRequested) {
             throw "Credential options cannot be used with 'agent init'; they only apply when creating a container."
         }
 
-        $initArguments = if ($Command.Count -gt 1) { $Command.GetRange(1, $Command.Count - 1).ToArray() } else { @() }
-        Invoke-ImageInit -InitArguments $initArguments -AgentHome $script:AgentHome
-        if ($script:InitSkipShortcuts) { exit 0 }
+        if ($LimitEgressToHostPorts) { throw "The egress limit cannot be used with agent init." }
+        if ($Command.Count -ne 1) { throw 'Usage: agent init' }
 
         $binDirectory = $PSScriptRoot.TrimEnd('\')
         $agentCmdShortcut = Join-Path $binDirectory 'agent.cmd'

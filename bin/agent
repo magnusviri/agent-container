@@ -30,7 +30,9 @@ if [[ "${1:-}" == upgrade ]]; then
     AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script" --upgrade
     exit $?
 fi
-if [[ "${_AGENT_UPGRADE_CHECKED:-}" == 1 ]]; then
+if [[ "${1:-}" == init || "${1:-}" == image ]]; then
+    : # Setup commands manage their own state without automatic migration.
+elif [[ "${_AGENT_UPGRADE_CHECKED:-}" == 1 ]]; then
     unset _AGENT_UPGRADE_CHECKED
 else
     upgrade_status=0
@@ -171,6 +173,7 @@ Usage:
   agent [options]
   agent run IMAGE [options]
   agent init
+  agent image [--defaults-file FILE] [--yes]
   agent upgrade
   agent build [IMAGE] [docker-build-options...]
   agent root [command...]
@@ -207,17 +210,13 @@ Behavior:
       If a different image container already exists for this workspace, choose
       whether to use it or delete it and create the requested image.
 
-  agent init
-      Interactively create or update an image, then configure the
-      launcher itself. Use --defaults-file FILE --yes for unattended setup,
-      and --no-shortcuts when automation should only generate the image configuration.
-      Image configurations are stored in AI_AGENT_HOME/images.
-      If the core image and its Dockerfile already exist, image creation
-      is skipped and shell integration is still configured.
+  agent image [--defaults-file FILE] [--yes]
+      Create or update an image configuration in AI_AGENT_HOME/images.
+      If versions.env exists, preview and migrate its supported values.
+      Use --defaults-file FILE --yes for unattended setup.
 
-      If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
-      values, requires confirmation, writes the dev image, and renames it to
-      versions.env.0.1.x.bak.
+  agent init
+      Configure the launcher and shell integration.
 
       Adds the launcher directory to PATH:
 
@@ -1238,7 +1237,7 @@ done
 
 if [[ ${#COMMAND[@]} -gt 0 ]]; then
     case "${COMMAND[0]}" in
-        build|root|stop|delete|status|list|ls|cd|init|tunnel)
+        build|root|stop|delete|status|list|ls|cd|init|image|tunnel)
             if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
                 echo "Credential options cannot be used with 'agent ${COMMAND[0]}'." >&2
                 echo "They only apply when creating a new container." >&2
@@ -1253,9 +1252,16 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
     esac
 
     case "${COMMAND[0]}" in
+        image)
+            run_image_init "${COMMAND[@]:1}"
+            exit $?
+            ;;
+
         init)
-            run_image_init "${COMMAND[@]:1}" || exit $?
-            [[ "$INIT_SKIP_SHORTCUTS" == 1 ]] && exit 0
+            if [[ ${#COMMAND[@]} -ne 1 ]]; then
+                echo "Usage: agent init" >&2
+                exit 1
+            fi
             BIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
             CURRENT_SHELL="$(current_shell_name)" || exit 1
             case "$CURRENT_SHELL" in
