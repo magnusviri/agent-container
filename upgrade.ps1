@@ -17,6 +17,42 @@ function Test-Migration01To02 {
     return (Test-Path -LiteralPath (Join-Path $AgentHome 'versions.env') -PathType Leaf)
 }
 
+function Test-Migration01To02Managed {
+    param([string] $Path)
+    $normalized = $Path.Replace('\', '/')
+    if ($normalized -notmatch '/(\.codex/AGENTS\.md|\.claude/CLAUDE\.md|\.config/opencode/AGENTS\.md)$') { return $false }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    $target = '/usr/local/share/agent-container/AGENTS.md'
+    if ($item.LinkType) { return $item.Target -eq $target }
+    if (-not $item.PSIsContainer) { return (Get-Content -LiteralPath $Path -Raw).TrimEnd("`r", "`n") -eq $target }
+    return $false
+}
+
+function Merge-Migration01To02State {
+    param([string] $Source, [string] $Destination)
+    $sourceItem = Get-Item -LiteralPath $Source -Force
+    $destinationItem = Get-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+    if (-not $destinationItem) {
+        Move-Item -LiteralPath $Source -Destination $Destination -ErrorAction Stop
+        return $true
+    }
+    if ($sourceItem.PSIsContainer -and -not $sourceItem.LinkType -and $destinationItem.PSIsContainer -and -not $destinationItem.LinkType) {
+        $success = $true
+        foreach ($child in Get-ChildItem -LiteralPath $Source -Force) {
+            if (-not (Merge-Migration01To02State $child.FullName (Join-Path $Destination $child.Name))) { $success = $false }
+        }
+        if ($success) { Remove-Item -LiteralPath $Source -Force }
+        return $success
+    }
+    if ((Test-Migration01To02Managed $Source) -and (Test-Migration01To02Managed $Destination)) {
+        Remove-Item -LiteralPath $Source -Force
+        return $true
+    }
+    [Console]::Error.WriteLine("Skipped ${Source}: destination already exists: $Destination")
+    return $false
+}
+
 function Invoke-Migration01To02 {
     $volumesDirectory = Join-Path $AgentHome 'volumes'
     $conflicts = $false
@@ -24,13 +60,11 @@ function Invoke-Migration01To02 {
         $source = Join-Path $AgentHome $name
         $destination = Join-Path $volumesDirectory $name
         if (-not (Test-Path -LiteralPath $source)) { continue }
-        if (Test-Path -LiteralPath $destination) {
-            [Console]::Error.WriteLine("Skipped ${source}: destination already exists: $destination")
+        New-Item -ItemType Directory -Force -Path $volumesDirectory | Out-Null
+        if (-not (Merge-Migration01To02State $source $destination)) {
             $conflicts = $true
             continue
         }
-        New-Item -ItemType Directory -Force -Path $volumesDirectory | Out-Null
-        Move-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
         Write-Output "Moved $source to $destination"
     }
     $legacyFile = Join-Path $AgentHome 'versions.env'

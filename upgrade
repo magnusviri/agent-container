@@ -24,6 +24,44 @@ migration_0_1_to_0_2_needed() {
     [[ -f "$agent_home/versions.env" ]]
 }
 
+# Only the repository's known instruction links/placeholders are disposable.
+migration_0_1_to_0_2_managed() {
+    local path="$1" target='/usr/local/share/agent-container/AGENTS.md'
+    case "$path" in
+        */.codex/AGENTS.md|*/.claude/CLAUDE.md|*/.config/opencode/AGENTS.md) ;;
+        *) return 1 ;;
+    esac
+    if [[ -L "$path" ]]; then
+        [[ "$(readlink "$path")" == "$target" ]]
+    elif [[ -f "$path" ]]; then
+        [[ "$(cat "$path")" == "$target" ]]
+    else
+        return 1
+    fi
+}
+
+# Merge directories without overwriting user data. Managed instructions in
+# both layouts can be discarded from the old layout; keep the new copy.
+migration_0_1_to_0_2_merge() {
+    local source="$1" destination="$2" child failed=0
+    if [[ ! -e "$destination" && ! -L "$destination" ]]; then
+        mv -n "$source" "$destination" || return 1
+        [[ ! -e "$source" && ! -L "$source" ]] && return 0
+    elif [[ -d "$source" && ! -L "$source" && -d "$destination" && ! -L "$destination" ]]; then
+        for child in "$source"/* "$source"/.[!.]* "$source"/..?*; do
+            [[ -e "$child" || -L "$child" ]] || continue
+            migration_0_1_to_0_2_merge "$child" "$destination/${child##*/}" || failed=1
+        done
+        if (( ! failed )); then rmdir "$source" || return 1; fi
+        return "$failed"
+    elif migration_0_1_to_0_2_managed "$source" && migration_0_1_to_0_2_managed "$destination"; then
+        rm "$source"
+        return
+    fi
+    printf 'Skipped %s: destination already exists: %s\n' "$source" "$destination" >&2
+    return 1
+}
+
 migration_0_1_to_0_2_apply() {
     local volumes_dir="$agent_home/volumes" conflicts=0
     local name source_path destination_path legacy_file profile backup temp_profile valid line key value
@@ -31,15 +69,8 @@ migration_0_1_to_0_2_apply() {
         source_path="$agent_home/$name"
         destination_path="$volumes_dir/$name"
         [[ -e "$source_path" || -L "$source_path" ]] || continue
-        if [[ -e "$destination_path" || -L "$destination_path" ]]; then
-            printf 'Skipped %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
-            conflicts=1
-            continue
-        fi
         mkdir -p "$volumes_dir"
-        mv -n "$source_path" "$destination_path"
-        if [[ -e "$source_path" || -L "$source_path" ]]; then
-            printf 'Could not move %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
+        if ! migration_0_1_to_0_2_merge "$source_path" "$destination_path"; then
             conflicts=1
             continue
         fi
