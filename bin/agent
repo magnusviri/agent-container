@@ -30,13 +30,17 @@ if [[ "${1:-}" == upgrade ]]; then
     AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script" --upgrade
     exit $?
 fi
-upgrade_status=0
-AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script" --check --upgrade || upgrade_status=$?
-case "$upgrade_status" in
-    0) ;;
-    10) exit 0 ;;
-    *) exit "$upgrade_status" ;;
-esac
+if [[ "${_AGENT_UPGRADE_CHECKED:-}" == 1 ]]; then
+    unset _AGENT_UPGRADE_CHECKED
+else
+    upgrade_status=0
+    AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script" --check --upgrade || upgrade_status=$?
+    case "$upgrade_status" in
+        0) ;;
+        10) exit 0 ;;
+        *) exit "$upgrade_status" ;;
+    esac
+fi
 
 if [[ "${1:-}" == --version ]]; then
     printf 'agent %s\n' "$PROJECT_VERSION"
@@ -1510,7 +1514,7 @@ if [[ ${#COMMAND[@]} -eq 0 && "$PROFILE_EXPLICIT" == 0 ]]; then
     # Preserve the caller's stdout for the terminal check: command substitution
     # connects the picker's stdout to a pipe so its selection can be captured.
     { SELECTED_PROFILE="$(choose_profile)" || exit $?; } 3>&1
-    exec "$0" run "$SELECTED_PROFILE" "${ORIGINAL_ARGS[@]}"
+    _AGENT_UPGRADE_CHECKED=1 exec "$0" run "$SELECTED_PROFILE" "${ORIGINAL_ARGS[@]}"
 fi
 
 # -----------------------------------------------------------------------------
