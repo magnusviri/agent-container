@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Move the previous agent home state layout into the shared volumes directory.
+# Each migration owns its detection and changes. Add future migration names to
+# this ordered list; detection is repeated after each preceding migration.
 agent_home="${AI_AGENT_HOME:-$HOME/.agent-container}"
-volumes_dir="$agent_home/volumes"
-conflicts=0
+migrations=(migration_0_1_to_0_2)
 check=0
 for option in "$@"; do
     case "$option" in
@@ -16,15 +16,97 @@ for option in "$@"; do
         ;;
     esac
 done
-if ((check)); then
-    needed=0
+migration_0_1_to_0_2_needed() {
+    local name
     for name in .codex .claude .config .local; do
-        if [[ -e "$agent_home/$name" || -L "$agent_home/$name" ]]; then
-            needed=1
-            break
-        fi
+        [[ ! -e "$agent_home/$name" && ! -L "$agent_home/$name" ]] || return 0
     done
-    ((needed)) || exit 0
+    [[ -f "$agent_home/versions.env" ]]
+}
+
+migration_0_1_to_0_2_apply() {
+    local volumes_dir="$agent_home/volumes" conflicts=0
+    local name source_path destination_path legacy_file profile backup temp_profile valid line key value
+    for name in .codex .claude .config .local; do
+        source_path="$agent_home/$name"
+        destination_path="$volumes_dir/$name"
+        [[ -e "$source_path" || -L "$source_path" ]] || continue
+        if [[ -e "$destination_path" || -L "$destination_path" ]]; then
+            printf 'Skipped %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
+            conflicts=1
+            continue
+        fi
+        mkdir -p "$volumes_dir"
+        mv -n "$source_path" "$destination_path"
+        if [[ -e "$source_path" || -L "$source_path" ]]; then
+            printf 'Could not move %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
+            conflicts=1
+            continue
+        fi
+        printf 'Moved %s to %s\n' "$source_path" "$destination_path"
+    done
+
+    # Migrate supported 0.1.x settings without executing the configuration file.
+    legacy_file="$agent_home/versions.env"
+    if [[ -f "$legacy_file" ]]; then
+        profile="$agent_home/profiles/dev.env"
+        backup="$legacy_file.0.1.x.bak"
+        if [[ -e "$profile" || -L "$profile" || -e "$backup" || -L "$backup" ]]; then
+            printf 'Skipped %s: profile or backup already exists; resolve manually.\n' "$legacy_file" >&2
+            conflicts=1
+        else
+            mkdir -p "$agent_home/profiles"
+            temp_profile="$(mktemp "$agent_home/profiles/.dev.XXXXXX")"
+            printf '# Migrated from versions.env; review the backup for unsupported settings.\nPROFILE_KIND=dev\nPROFILE_VERSION=1\nPARENT_PROFILE=core\n' > "$temp_profile"
+            valid=1
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                line="${line%$'\r'}"
+                [[ -n "$line" && "$line" != \#* ]] || continue
+                if [[ "$line" != *=* ]]; then valid=0; break; fi
+                key="${line%%=*}"; value="${line#*=}"
+                if [[ ! "$key" =~ ^[A-Z][A-Z0-9_]*$ || "$value" == *$'\t'* ]]; then valid=0; break; fi
+                case "$key" in
+                    CLAUDE_CODE_VERSION) key=CLAUDE_VERSION ;;
+                    AI_AGENT_IMAGE|CODEX_VERSION|OPENCODE_VERSION|RUBY_VERSION|NODE_VERSION|PYTHON_VERSION|TERRAFORM_VERSION) ;;
+                    *) continue ;;
+                esac
+                [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value" >> "$temp_profile"
+            done < "$legacy_file"
+            if ((valid)); then
+                mv -n "$temp_profile" "$profile"
+                if [[ -e "$temp_profile" ]]; then
+                    rm -f "$temp_profile"
+                    echo "Profile already exists: $profile" >&2
+                    conflicts=1
+                else
+                    mv -n "$legacy_file" "$backup"
+                    if [[ -e "$legacy_file" ]]; then
+                        echo "Could not back up $legacy_file; review $profile and retry." >&2
+                        conflicts=1
+                    else
+                        printf 'Migrated configuration to %s; review unsupported settings in %s.\n' "$profile" "$backup"
+                        echo 'Select the dev profile and rebuild the image; existing 0.1.x containers are not reused.'
+                    fi
+                fi
+            else
+                rm -f "$temp_profile"
+                echo "Malformed legacy configuration: $legacy_file" >&2
+                conflicts=1
+            fi
+        fi
+    fi
+    if ((conflicts)); then
+        printf 'Resolve the skipped items manually and run upgrade again.\n' >&2
+        return 1
+    fi
+}
+
+needed=0
+for migration in "${migrations[@]}"; do
+    if "${migration}_needed"; then needed=1; break; fi
+done
+((needed)) || exit 0
+if ((check)); then
     if [[ ! -t 0 || ! -t 2 ]]; then
         echo "Legacy agent state needs upgrading. Run 'agent upgrade' before continuing." >&2
         exit 1
@@ -33,30 +115,11 @@ if ((check)); then
     [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || exit 0
 fi
 
-for name in .codex .claude .config .local; do
-    source_path="$agent_home/$name"
-    destination_path="$volumes_dir/$name"
-    [[ -e "$source_path" || -L "$source_path" ]] || continue
-    if [[ -e "$destination_path" || -L "$destination_path" ]]; then
-        printf 'Skipped %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
-        conflicts=1
-        continue
+for migration in "${migrations[@]}"; do
+    if "${migration}_needed"; then
+        "${migration}_apply" || exit 1
     fi
-    mkdir -p "$volumes_dir"
-    mv -n "$source_path" "$destination_path"
-    if [[ -e "$source_path" || -L "$source_path" ]]; then
-        printf 'Could not move %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
-        conflicts=1
-        continue
-    fi
-    printf 'Moved %s to %s\n' "$source_path" "$destination_path"
 done
-
-if ((conflicts)); then
-    printf 'Resolve the skipped directories manually and run upgrade again.\n' >&2
-    exit 1
-fi
-
 if ((check)); then
     echo 'Upgrade complete. Please re-run your original command.'
     exit 10

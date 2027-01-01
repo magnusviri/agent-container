@@ -6,11 +6,80 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Check) {
-    $needed = @('.codex', '.claude', '.config', '.local') | Where-Object {
-        Test-Path -LiteralPath (Join-Path $AgentHome $_)
+# Add detection/apply function pairs to this ordered list for future upgrades.
+# Detection is repeated after each preceding migration has completed.
+$migrations = @(@{ Needed = 'Test-Migration01To02'; Apply = 'Invoke-Migration01To02' })
+
+function Test-Migration01To02 {
+    foreach ($name in @('.codex', '.claude', '.config', '.local')) {
+        if (Test-Path -LiteralPath (Join-Path $AgentHome $name)) { return $true }
     }
-    if (-not $needed) { exit 0 }
+    return (Test-Path -LiteralPath (Join-Path $AgentHome 'versions.env') -PathType Leaf)
+}
+
+function Invoke-Migration01To02 {
+    $volumesDirectory = Join-Path $AgentHome 'volumes'
+    $conflicts = $false
+    foreach ($name in @('.codex', '.claude', '.config', '.local')) {
+        $source = Join-Path $AgentHome $name
+        $destination = Join-Path $volumesDirectory $name
+        if (-not (Test-Path -LiteralPath $source)) { continue }
+        if (Test-Path -LiteralPath $destination) {
+            [Console]::Error.WriteLine("Skipped ${source}: destination already exists: $destination")
+            $conflicts = $true
+            continue
+        }
+        New-Item -ItemType Directory -Force -Path $volumesDirectory | Out-Null
+        Move-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+        Write-Output "Moved $source to $destination"
+    }
+    $legacyFile = Join-Path $AgentHome 'versions.env'
+    if (Test-Path -LiteralPath $legacyFile -PathType Leaf) {
+        $profileDirectory = Join-Path $AgentHome 'profiles'
+        $profile = Join-Path $profileDirectory 'dev.env'
+        $backup = "$legacyFile.0.1.x.bak"
+        if ((Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $backup)) {
+            [Console]::Error.WriteLine("Skipped ${legacyFile}: profile or backup already exists; resolve manually.")
+            $conflicts = $true
+        } else {
+            $values = [ordered]@{}
+            $valid = $true
+            foreach ($line in Get-Content -LiteralPath $legacyFile) {
+                if (-not $line -or $line.StartsWith('#')) { continue }
+                if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) { $valid = $false; break }
+                $key = $Matches[1]; $value = $Matches[2]
+                if ($key -eq 'CLAUDE_CODE_VERSION') { $key = 'CLAUDE_VERSION' }
+                if ($key -in @('AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'PYTHON_VERSION', 'TERRAFORM_VERSION')) { $values[$key] = $value }
+            }
+            if (-not $valid) {
+                [Console]::Error.WriteLine("Malformed legacy configuration: $legacyFile")
+                $conflicts = $true
+            } else {
+                New-Item -ItemType Directory -Force -Path $profileDirectory | Out-Null
+                $contents = @('# Migrated from versions.env; review the backup for unsupported settings.', 'PROFILE_KIND=dev', 'PROFILE_VERSION=1', 'PARENT_PROFILE=core')
+                foreach ($key in $values.Keys) { if ($values[$key]) { $contents += "$key=$($values[$key])" } }
+                $stream = [System.IO.File]::Open($profile, [System.IO.FileMode]::CreateNew)
+                try {
+                    $writer = [System.IO.StreamWriter]::new($stream, [System.Text.Encoding]::ASCII)
+                    try { foreach ($line in $contents) { $writer.WriteLine($line) } } finally { $writer.Dispose() }
+                } finally { $stream.Dispose() }
+                Move-Item -LiteralPath $legacyFile -Destination $backup -ErrorAction Stop
+                Write-Output "Migrated configuration to $profile; review unsupported settings in $backup."
+                Write-Output 'Select the dev profile and rebuild the image; existing 0.1.x containers are not reused.'
+            }
+        }
+    }
+    if ($conflicts) {
+        throw 'Resolve the skipped items manually and run upgrade again.'
+    }
+}
+
+$needed = $false
+foreach ($migration in $migrations) {
+    if (& $migration.Needed) { $needed = $true; break }
+}
+if (-not $needed) { exit 0 }
+if ($Check) {
     if ([Console]::IsInputRedirected -or [Console]::IsErrorRedirected) {
         [Console]::Error.WriteLine("Legacy agent state needs upgrading. Run 'agent upgrade' before continuing.")
         exit 1
@@ -18,24 +87,8 @@ if ($Check) {
     $answer = Read-Host 'Legacy agent state found. Run upgrade now? [y/N]'
     if ($answer -notmatch '^[Yy]([Ee][Ss])?$') { exit 0 }
 }
-$volumesDirectory = Join-Path $AgentHome 'volumes'
-$conflicts = $false
-foreach ($name in @('.codex', '.claude', '.config', '.local')) {
-    $source = Join-Path $AgentHome $name
-    $destination = Join-Path $volumesDirectory $name
-    if (-not (Test-Path -LiteralPath $source)) { continue }
-    if (Test-Path -LiteralPath $destination) {
-        [Console]::Error.WriteLine("Skipped ${source}: destination already exists: $destination")
-        $conflicts = $true
-        continue
-    }
-    New-Item -ItemType Directory -Force -Path $volumesDirectory | Out-Null
-    Move-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
-    Write-Output "Moved $source to $destination"
-}
-if ($conflicts) {
-    [Console]::Error.WriteLine('Resolve the skipped directories manually and run upgrade again.')
-    exit 1
+foreach ($migration in $migrations) {
+    if (& $migration.Needed) { & $migration.Apply }
 }
 if ($Check) {
     Write-Output 'Upgrade complete. Please re-run your original command.'

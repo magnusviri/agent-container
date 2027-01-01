@@ -33,7 +33,7 @@ Behavior:
       the container.
 
   agent upgrade
-      Move legacy agent state directories into volumes.
+      Move legacy state into volumes and migrate versions.env to a dev profile.
 
   agent build [PROFILE] [OPTIONS...]
       Build the selected profile image. Options are passed to the selected
