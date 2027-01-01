@@ -5,6 +5,33 @@ set -euo pipefail
 agent_home="${AI_AGENT_HOME:-$HOME/.agent-container}"
 volumes_dir="$agent_home/volumes"
 conflicts=0
+check=0
+for option in "$@"; do
+    case "$option" in
+    --check) check=1 ;;
+    --upgrade) ;;
+    *)
+        echo 'Usage: upgrade [--check] [--upgrade]' >&2
+        exit 1
+        ;;
+    esac
+done
+if ((check)); then
+    needed=0
+    for name in .codex .claude .config .local; do
+        if [[ -e "$agent_home/$name" || -L "$agent_home/$name" ]]; then
+            needed=1
+            break
+        fi
+    done
+    ((needed)) || exit 0
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        echo "Legacy agent state needs upgrading. Run 'agent upgrade' before continuing." >&2
+        exit 1
+    fi
+    read -r -p 'Legacy agent state found. Run upgrade now? [y/N] ' answer || exit 1
+    [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || exit 0
+fi
 
 for name in .codex .claude .config .local; do
     source_path="$agent_home/$name"
@@ -28,4 +55,9 @@ done
 if ((conflicts)); then
     printf 'Resolve the skipped directories manually and run upgrade again.\n' >&2
     exit 1
+fi
+
+if ((check)); then
+    echo 'Upgrade complete. Please re-run your original command.'
+    exit 10
 fi

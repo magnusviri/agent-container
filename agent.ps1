@@ -960,24 +960,12 @@ try {
     $upgradeScript = Join-Path $PSScriptRoot 'upgrade.ps1'
     if ($Arguments.Count -and $Arguments[0] -eq 'upgrade') {
         if ($Arguments.Count -ne 1) { throw 'Usage: agent upgrade' }
-        & $upgradeScript -AgentHome $script:AgentHome
+        & $upgradeScript -Upgrade -AgentHome $script:AgentHome
         exit $LASTEXITCODE
     }
-    $upgradeNeeded = @('.codex', '.claude', '.config', '.local') | Where-Object {
-        Test-Path -LiteralPath (Join-Path $script:AgentHome $_)
-    }
-    if ($upgradeNeeded -and ($Arguments.Count -eq 0 -or $Arguments[0] -notin @('--help', '-h', '--version'))) {
-        if ([Console]::IsInputRedirected -or [Console]::IsErrorRedirected) {
-            throw "Legacy agent state needs upgrading. Run 'agent upgrade' before continuing."
-        }
-        $answer = Read-Host 'Legacy agent state found. Run upgrade now? [y/N]'
-        if ($answer -match '^[Yy]([Ee][Ss])?$') {
-            & $upgradeScript -AgentHome $script:AgentHome
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Output 'Upgrade complete. Please re-run your original command.'
-            exit 0
-        }
-    }
+    & $upgradeScript -Check -Upgrade -AgentHome $script:AgentHome
+    if ($LASTEXITCODE -eq 10) { exit 0 }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $versionFile = Join-Path $script:AgentHome 'VERSION'
     if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
         throw "Project version file is missing: $versionFile"

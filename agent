@@ -20,39 +20,27 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
     exit 1
 fi
 
-if [[ "${1:-}" == --version ]]; then
-    printf 'agent %s\n' "$PROJECT_VERSION"
-    exit 0
-fi
-
-# Handle legacy state before resolving profiles or accessing the container runtime.
+# A successful interactive migration returns 10 to stop the original command.
 upgrade_script="$AGENT_HOME/upgrade"
 if [[ ! -f "$upgrade_script" ]]; then
     upgrade_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/upgrade"
 fi
 if [[ "${1:-}" == upgrade ]]; then
     [[ $# -eq 1 ]] || { echo "Usage: agent upgrade" >&2; exit 1; }
-    AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script"
+    AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script" --upgrade
     exit $?
 fi
-upgrade_needed=0
-for legacy_state in .codex .claude .config .local; do
-    if [[ -e "$AGENT_HOME/$legacy_state" || -L "$AGENT_HOME/$legacy_state" ]]; then
-        upgrade_needed=1
-        break
-    fi
-done
-if [[ "$upgrade_needed" == 1 && "${1:-}" != --help && "${1:-}" != -h ]]; then
-    if [[ ! -t 0 || ! -t 2 ]]; then
-        echo "Legacy agent state needs upgrading. Run 'agent upgrade' before continuing." >&2
-        exit 1
-    fi
-    read -r -p "Legacy agent state found. Run upgrade now? [y/N] " upgrade_answer || exit 1
-    if [[ "$upgrade_answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
-        AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script"
-        echo "Upgrade complete. Please re-run your original command."
-        exit 0
-    fi
+upgrade_status=0
+AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script" --check --upgrade || upgrade_status=$?
+case "$upgrade_status" in
+    0) ;;
+    10) exit 0 ;;
+    *) exit "$upgrade_status" ;;
+esac
+
+if [[ "${1:-}" == --version ]]; then
+    printf 'agent %s\n' "$PROJECT_VERSION"
+    exit 0
 fi
 
 # A launcher checkout supplies the default release tag, while callers can
