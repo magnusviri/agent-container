@@ -46,5 +46,36 @@ for entry in 'CODEX_VERSION:@openai/codex' 'CLAUDE_VERSION:@anthropic-ai/claude-
         npm install --global "${entry#*:}@$version"
     fi
 done
+# Install the interactive defaults only in profiles that install Codex. A
+# parent profile may already have installed them.
+if [[ -n "${versions[CODEX_VERSION]:-}" ]] && ! grep -Fqx '# agent-container Codex defaults' /etc/bash.bashrc; then
+    cat >> /etc/bash.bashrc <<'EOF'
+# agent-container Codex defaults
+codex() {
+    local sandbox_configured=0
+    local no_daemon_configured=0
+    local -a default_args=()
+
+    for arg in "$@"; do
+        case "$arg" in
+            --sandbox|--sandbox=*|-s|-s?*|--dangerously-bypass-approvals-and-sandbox|--yolo)
+                sandbox_configured=1
+                ;;
+            --no-daemon)
+                no_daemon_configured=1
+                ;;
+        esac
+    done
+
+    if [[ "$sandbox_configured" == 0 ]]; then
+        default_args+=(--sandbox danger-full-access)
+    fi
+    if [[ "$no_daemon_configured" == 0 ]]; then
+        default_args+=(--no-daemon)
+    fi
+    command codex "${default_args[@]}" "$@"
+}
+EOF
+fi
 if command -v npm >/dev/null; then npm cache clean --force; fi
 rm -rf "${MISE_DATA_DIR:?}/downloads" /root/.cache/mise /root/.npm /tmp/node-compile-cache
