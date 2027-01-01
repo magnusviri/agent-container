@@ -192,6 +192,11 @@ EOF
             *) echo "Unknown init option: $1" >&2; return 1 ;;
         esac
     done
+    if [[ -f "$AGENT_HOME/dockerfiles/Dockerfile.core" ]] &&
+        { [[ -f "$GLOBAL_PROFILES_DIR/core.env" ]] || [[ -f "$GLOBAL_PROFILES_DIR/presets/core.env" ]]; }; then
+        echo 'Core profile already exists; skipping profile creation.'
+        return 0
+    fi
     if [[ -n "$defaults_file" ]]; then
         read_init_defaults "$defaults_file" || return 1
     elif [[ -f "$VERSIONS_ENV_FILE" ]]; then

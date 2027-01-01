@@ -181,6 +181,14 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
             default { throw "Unknown init option: $($InitArguments[$index])" }
         }
     }
+    $coreDockerfile = Join-Path $AgentHome 'dockerfiles/Dockerfile.core'
+    $coreProfile = Join-Path $AgentHome 'profiles/core.env'
+    $corePreset = Join-Path $AgentHome 'profiles/presets/core.env'
+    if ((Test-Path -LiteralPath $coreDockerfile -PathType Leaf) -and
+        ((Test-Path -LiteralPath $coreProfile -PathType Leaf) -or (Test-Path -LiteralPath $corePreset -PathType Leaf))) {
+        Write-Output 'Core profile already exists; skipping profile creation.'
+        return
+    }
     $legacyPath = Join-Path $AgentHome 'versions.env'
     $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } elseif (Test-Path -LiteralPath $legacyPath -PathType Leaf) { $legacyMigration = $true; Read-LegacyVersions $legacyPath } else { @{} }
     if (-not $defaultsFile -and -not $legacyMigration) {

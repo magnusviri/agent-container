@@ -208,6 +208,8 @@ Behavior:
       launcher itself. Use --defaults-file FILE --yes for unattended setup,
       and --no-shortcuts when automation should only generate the profile.
       Profiles are stored in AI_AGENT_HOME/profiles.
+      If the core profile and its Dockerfile already exist, profile creation
+      is skipped and shell integration is still configured.
 
       If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
       values, requires confirmation, writes the dev profile, and renames it to
