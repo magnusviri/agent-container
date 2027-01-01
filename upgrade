@@ -48,11 +48,19 @@ migration_0_1_to_0_2_merge() {
         mv -n "$source" "$destination" || return 1
         [[ ! -e "$source" && ! -L "$source" ]] && return 0
     elif [[ -d "$source" && ! -L "$source" && -d "$destination" && ! -L "$destination" ]]; then
-        for child in "$source"/* "$source"/.[!.]* "$source"/..?*; do
-            [[ -e "$child" || -L "$child" ]] || continue
+        # Enumerate entries independently of shell glob settings, including
+        # hidden files and dangling symlinks. NUL delimiters preserve names.
+        while IFS= read -r -d '' child; do
+            child="$source/${child##*/}"
             migration_0_1_to_0_2_merge "$child" "$destination/${child##*/}" || failed=1
-        done
-        if (( ! failed )); then rmdir "$source" || return 1; fi
+        done < <(find "$source/." ! -name . -prune -print0)
+        if (( ! failed )); then
+            if ! rmdir "$source"; then
+                printf 'Could not remove %s; remaining entries (possibly created during migration):\n' "$source" >&2
+                find "$source/." ! -name . -prune -print >&2
+                return 1
+            fi
+        fi
         return "$failed"
     elif migration_0_1_to_0_2_managed "$source" && migration_0_1_to_0_2_managed "$destination"; then
         rm "$source"
