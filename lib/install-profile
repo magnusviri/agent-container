@@ -13,6 +13,17 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     versions["$key"]="$value"
 done < "$1"
 
+# npm-based agents need Node even when the profile does not specify a version.
+# Reuse an inherited installation when available; otherwise install the LTS release.
+if [[ -z "${versions[NODE_VERSION]:-}" ]] && ! command -v npm >/dev/null; then
+    for key in CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION; do
+        if [[ -n "${versions[$key]:-}" ]]; then
+            versions[NODE_VERSION]=lts
+            break
+        fi
+    done
+fi
+
 for tool in node ruby python terraform; do
     key="${tool^^}_VERSION"
     version="${versions[$key]:-}"
