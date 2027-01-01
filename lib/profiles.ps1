@@ -197,13 +197,13 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
         foreach ($prompt in @(
             @('AI_AGENT_RUNTIME', 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'),
-            @('CODEX_VERSION', 'Codex version (blank to skip)'),
-            @('CLAUDE_VERSION', 'Claude Code version (blank to skip)'),
-            @('OPENCODE_VERSION', 'OpenCode version (blank to skip)'),
-            @('RUBY_VERSION', 'Ruby version (blank to skip)'),
-            @('NODE_VERSION', 'Node version (blank to skip)'),
-            @('PYTHON_VERSION', 'Python version (blank to skip)'),
-            @('TERRAFORM_VERSION', 'Terraform version (blank to skip)')
+            @('CODEX_VERSION', 'Codex version or latest (blank to skip)'),
+            @('CLAUDE_VERSION', 'Claude Code version or latest (blank to skip)'),
+            @('OPENCODE_VERSION', 'OpenCode version or latest (blank to skip)'),
+            @('RUBY_VERSION', 'Ruby version or latest (blank to skip)'),
+            @('NODE_VERSION', 'Node version or latest (blank to skip)'),
+            @('PYTHON_VERSION', 'Python version or latest (blank to skip)'),
+            @('TERRAFORM_VERSION', 'Terraform version or latest (blank to skip)')
         )) { $values[$prompt[0]] = Read-Host $prompt[1] }
         if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = '1' }
         switch ($values['AI_AGENT_RUNTIME']) {

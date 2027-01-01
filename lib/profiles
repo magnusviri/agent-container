@@ -215,13 +215,13 @@ EOF
         if [[ "$profile_name" != core ]]; then
             prompt_init_value PARENT_PROFILE 'Parent profile' 'core'
         fi
-        prompt_init_value CODEX_VERSION 'Codex version (blank to skip)' ''
-        prompt_init_value CLAUDE_VERSION 'Claude Code version (blank to skip)' ''
-        prompt_init_value OPENCODE_VERSION 'OpenCode version (blank to skip)' ''
-        prompt_init_value RUBY_VERSION 'Ruby version (blank to skip)' ''
-        prompt_init_value NODE_VERSION 'Node version (blank to skip)' ''
-        prompt_init_value PYTHON_VERSION 'Python version (blank to skip)' ''
-        prompt_init_value TERRAFORM_VERSION 'Terraform version (blank to skip)' ''
+        prompt_init_value CODEX_VERSION 'Codex version or latest (blank to skip)' ''
+        prompt_init_value CLAUDE_VERSION 'Claude Code version or latest (blank to skip)' ''
+        prompt_init_value OPENCODE_VERSION 'OpenCode version or latest (blank to skip)' ''
+        prompt_init_value RUBY_VERSION 'Ruby version or latest (blank to skip)' ''
+        prompt_init_value NODE_VERSION 'Node version or latest (blank to skip)' ''
+        prompt_init_value PYTHON_VERSION 'Python version or latest (blank to skip)' ''
+        prompt_init_value TERRAFORM_VERSION 'Terraform version or latest (blank to skip)' ''
     fi
     # Legacy migration supplies its profile and tool values without the normal
     # questionnaire, but runtime selection should remain part of every
