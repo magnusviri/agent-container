@@ -20,9 +20,9 @@ ENV PYTHON_VERSION=${PYTHON_VERSION} RUBY_VERSION=${RUBY_VERSION} \
     GO_VERSION=${GO_VERSION} TERRAFORM_VERSION=${TERRAFORM_VERSION} \
     CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION} CODEX_VERSION=${CODEX_VERSION} \
     OPENCODE_VERSION=${OPENCODE_VERSION}
-COPY install-profile /tmp/agent-profile/install-profile
+COPY create-image /tmp/agent-profile/create-image
 RUN printf '%s\n' "$PROFILE_CONTENT" > /tmp/agent-profile/profile.env \
-    && /bin/bash /tmp/agent-profile/install-profile /tmp/agent-profile/profile.env \
+    && /bin/bash /tmp/agent-profile/create-image /tmp/agent-profile/profile.env \
     && rm -rf /tmp/agent-profile
 LABEL org.opencontainers.image.title="agent-container" \
     org.opencontainers.image.version="${PROJECT_VERSION}" \

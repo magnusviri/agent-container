@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # Add detection/apply function pairs to this ordered list for future upgrades.
 # Detection is repeated after each preceding migration has completed.
-$migrations = @(@{ Needed = 'Test-Migration01To02'; Apply = 'Invoke-Migration01To02' })
+$migrations = @(@{ Needed = 'Test-ImageDirectoryMigration'; Apply = 'Invoke-ImageDirectoryMigration' }, @{ Needed = 'Test-Migration01To02'; Apply = 'Invoke-Migration01To02' })
 
 function Test-Migration01To02 {
     foreach ($name in @('.codex', '.claude', '.config', '.local')) {
@@ -53,6 +53,19 @@ function Merge-Migration01To02State {
     return $false
 }
 
+function Test-ImageDirectoryMigration {
+    return (Test-Path -LiteralPath (Join-Path $AgentHome 'profiles'))
+}
+
+function Invoke-ImageDirectoryMigration {
+    $source = Join-Path $AgentHome 'profiles'
+    $destination = Join-Path $AgentHome 'images'
+    if (-not (Merge-Migration01To02State $source $destination)) {
+        throw 'Resolve the skipped items manually and run upgrade again.'
+    }
+    Write-Output "Moved image configurations to $destination"
+}
+
 function Invoke-Migration01To02 {
     $volumesDirectory = Join-Path $AgentHome 'volumes'
     $conflicts = $false
@@ -69,11 +82,11 @@ function Invoke-Migration01To02 {
     }
     $legacyFile = Join-Path $AgentHome 'versions.env'
     if (Test-Path -LiteralPath $legacyFile -PathType Leaf) {
-        $profileDirectory = Join-Path $AgentHome 'profiles'
+        $profileDirectory = Join-Path $AgentHome 'images'
         $profile = Join-Path $profileDirectory 'dev.env'
         $backup = "$legacyFile.0.1.x.bak"
         if ((Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $backup)) {
-            [Console]::Error.WriteLine("Skipped ${legacyFile}: profile or backup already exists; resolve manually.")
+            [Console]::Error.WriteLine("Skipped ${legacyFile}: image or backup already exists; resolve manually.")
             $conflicts = $true
         } else {
             $values = [ordered]@{}
@@ -99,7 +112,7 @@ function Invoke-Migration01To02 {
                 } finally { $stream.Dispose() }
                 Move-Item -LiteralPath $legacyFile -Destination $backup -ErrorAction Stop
                 Write-Output "Migrated configuration to $profile; review unsupported settings in $backup."
-                Write-Output 'Select the dev profile and rebuild the image; existing 0.1.x containers are not reused.'
+                Write-Output 'Select the dev image and rebuild the image; existing 0.1.x containers are not reused.'
             }
         }
     }

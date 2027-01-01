@@ -1,6 +1,6 @@
 # Profile management functions, dot-sourced by agent.ps1.
 
-# Mirror the profile setting lists in lib/profiles.
+# Mirror the profile setting lists in lib/images.
 $script:ProfileValueKeys = @(
     'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION',
     'GEMINI_CLI_VERSION', 'COPILOT_CLI_VERSION', 'RUBY_VERSION', 'NODE_VERSION',
@@ -23,7 +23,7 @@ function Invoke-AgentBuild {
         try {
             $env:AI_AGENT_PROFILE = $script:Profile.ParentName
             & $script:AgentLauncherPath build
-            if ($LASTEXITCODE -ne 0) { throw "Parent profile build failed with exit code $LASTEXITCODE." }
+            if ($LASTEXITCODE -ne 0) { throw "Parent image build failed with exit code $LASTEXITCODE." }
         } finally { $env:AI_AGENT_PROFILE = $previousProfile }
         $dockerfile = 'Dockerfile.profile'
         $baseArguments = @('--build-arg', "BASE_IMAGE=$($script:ParentImage)", '--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)")
@@ -31,7 +31,7 @@ function Invoke-AgentBuild {
     $buildContext = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-build-" + [guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Path $buildContext | Out-Null
     try {
-        foreach ($file in @("dockerfiles/$dockerfile", 'agent-entrypoint', 'lib/install-profile')) {
+        foreach ($file in @("dockerfiles/$dockerfile", 'agent-entrypoint', 'lib/create-image')) {
             Copy-Item -LiteralPath (Join-Path $script:AgentHome $file) -Destination $buildContext
         }
         $lines = foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) { "$key=$($script:Profile.Settings[$key])" }
@@ -61,22 +61,22 @@ function Resolve-AgentProfile {
     )
 
     if ($Profile -notmatch '^[a-z0-9][a-z0-9_-]*$') {
-        throw "Invalid profile name: $Profile"
+        throw "Invalid image name: $Profile"
     }
-    if ($Ancestors -contains $Profile) { throw "Profile inheritance cycle: $($Ancestors -join ' -> ') -> $Profile" }
+    if ($Ancestors -contains $Profile) { throw "Image inheritance cycle: $($Ancestors -join ' -> ') -> $Profile" }
 
-    $globalProfiles = Join-Path $AgentHome 'profiles'
+    $globalImages = Join-Path $AgentHome 'images'
     $profileFiles = @(
-        (Join-Path $globalProfiles "presets/$Profile.env"),
-        (Join-Path $globalProfiles "$Profile.env")
+        (Join-Path $globalImages "presets/$Profile.env"),
+        (Join-Path $globalImages "$Profile.env")
     )
     if ($Profile -ne 'core' -and -not ($profileFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
         $names = @(
-            (Get-ChildItem -LiteralPath $globalProfiles -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
-            (Get-ChildItem -LiteralPath (Join-Path $globalProfiles 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName)
+            (Get-ChildItem -LiteralPath $globalImages -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
+            (Get-ChildItem -LiteralPath (Join-Path $globalImages 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName)
         ) | Sort-Object -Unique
         $configured = if ($names) { $names -join ', ' } else { 'none' }
-        throw "Unknown profile '$Profile'. Configured profiles: $configured."
+        throw "Unknown image '$Profile'. Configured images: $configured."
     }
 
     $settings = @{}
@@ -85,15 +85,15 @@ function Resolve-AgentProfile {
         foreach ($line in Get-Content -LiteralPath $profileFile) {
             if (-not $line -or $line.StartsWith('#')) { continue }
             if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) {
-                throw "Invalid profile entry in ${profileFile}: $line"
+                throw "Invalid image entry in ${profileFile}: $line"
             }
             $settings[$Matches[1]] = $Matches[2]
         }
     }
 
     $parentProfile = $settings['PARENT_PROFILE']
-    if ($Profile -eq 'core' -and $parentProfile) { throw 'The core profile cannot have a parent profile.' }
-    if ($Profile -ne 'core' -and -not $parentProfile) { throw "Profile '$Profile' must declare PARENT_PROFILE. Select a parent with agent init or add PARENT_PROFILE=core." }
+    if ($Profile -eq 'core' -and $parentProfile) { throw 'The core image cannot have a parent image.' }
+    if ($Profile -ne 'core' -and -not $parentProfile) { throw "Image '$Profile' must declare PARENT_PROFILE. Select a parent with agent init or add PARENT_PROFILE=core." }
     $parentHash = ''
     $parentVersion = ''
     if ($parentProfile) {
@@ -192,7 +192,7 @@ function Invoke-ProfileInit {
                 @'
 Usage: agent init [--defaults-file FILE] [--yes] [--no-shortcuts]
 
-Interactively creates a profile under AI_AGENT_HOME/profiles. A defaults file
+Interactively creates an image configuration under AI_AGENT_HOME/images. A defaults file
 uses KEY=VALUE lines; supported init keys are PROFILE,
 PROFILE_KIND, PROFILE_VERSION, PARENT_PROFILE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
 RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
@@ -203,29 +203,29 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
     }
     $coreDockerfile = Join-Path $AgentHome 'dockerfiles/Dockerfile.core'
-    $coreProfile = Join-Path $AgentHome 'profiles/core.env'
-    $corePreset = Join-Path $AgentHome 'profiles/presets/core.env'
+    $coreProfile = Join-Path $AgentHome 'images/core.env'
+    $corePreset = Join-Path $AgentHome 'images/presets/core.env'
     if ((Test-Path -LiteralPath $coreDockerfile -PathType Leaf) -and
         ((Test-Path -LiteralPath $coreProfile -PathType Leaf) -or (Test-Path -LiteralPath $corePreset -PathType Leaf))) {
-        Write-Output 'Core profile already exists; skipping profile creation.'
+        Write-Output 'Core image already exists; skipping image creation.'
         return
     }
     $legacyPath = Join-Path $AgentHome 'versions.env'
     $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } elseif (Test-Path -LiteralPath $legacyPath -PathType Leaf) { $legacyMigration = $true; Read-LegacyVersions $legacyPath } else { @{} }
     if (-not $defaultsFile -and -not $legacyMigration) {
-        $values['PROFILE'] = Read-Host 'Profile (1 core, 2 dev, 3 ops, 4 custom; or a name) [2]'
+        $values['PROFILE'] = Read-Host 'Image (1 core, 2 dev, 3 ops, 4 custom; or a name) [2]'
         if (-not $values['PROFILE']) { $values['PROFILE'] = '2' }
         switch ($values['PROFILE']) {
             '1' { $values['PROFILE'] = 'core' }
             '2' { $values['PROFILE'] = 'dev' }
             '3' { $values['PROFILE'] = 'ops' }
             '4' {
-                $values['PROFILE'] = Read-Host 'Custom profile name [custom]'
+                $values['PROFILE'] = Read-Host 'Custom image name [custom]'
                 if (-not $values['PROFILE']) { $values['PROFILE'] = 'custom' }
             }
         }
         if ($values['PROFILE'] -ne 'core') {
-            $values['PARENT_PROFILE'] = Read-Host 'Parent profile [core]'
+            $values['PARENT_PROFILE'] = Read-Host 'Parent image [core]'
             if (-not $values['PARENT_PROFILE']) { $values['PARENT_PROFILE'] = 'core' }
         }
         foreach ($prompt in @(
@@ -257,9 +257,9 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
     }
     $profileName = if ($values['PROFILE']) { $values['PROFILE'] } else { 'dev' }
-    if ($profileName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid profile name: $profileName" }
-    if ($values.ContainsKey('SCOPE') -and $values['SCOPE'] -ne 'global') { throw 'Profiles are global; remove SCOPE from the defaults file.' }
-    $targetDirectory = Join-Path $AgentHome 'profiles'
+    if ($profileName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid image name: $profileName" }
+    if ($values.ContainsKey('SCOPE') -and $values['SCOPE'] -ne 'global') { throw 'Images are global; remove SCOPE from the defaults file.' }
+    $targetDirectory = Join-Path $AgentHome 'images'
     if (-not $values['PROFILE_KIND']) { $values['PROFILE_KIND'] = $profileName }
     if ($profileName -ne 'core' -and -not $values['PARENT_PROFILE']) { $values['PARENT_PROFILE'] = 'core' }
     $existingProfilePath = Join-Path $targetDirectory "$profileName.env"
@@ -273,12 +273,12 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         throw 'AI_AGENT_RUNTIME must be docker, podman, or custom.'
     }
     if ($values['AI_AGENT_RUNTIME'] -eq 'custom' -and -not $values['AI_AGENT_RUNTIME_COMMAND']) { throw 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' }
-    Write-Output "Profile summary: $profileName"
+    Write-Output "Image summary: $profileName"
     foreach ($key in $script:ProfileSummaryKeys) {
         if ($values[$key]) { Write-Output "  $key=$($values[$key])" }
     }
-    if (-not $assumeYes -and (Read-Host 'Write this profile? [y/N]') -notmatch '^[Yy](es)?$') {
-        Write-Output 'Profile creation cancelled.'
+    if (-not $assumeYes -and (Read-Host 'Write this image? [y/N]') -notmatch '^[Yy](es)?$') {
+        Write-Output 'Image creation cancelled.'
         return
     }
     $null = New-Item -ItemType Directory -Force -Path $targetDirectory
@@ -291,12 +291,12 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
     Set-Content -LiteralPath $profilePath -Value $contents -Encoding ASCII
     if ($profileName -ne 'core') {
         $profileDockerfile = Join-Path (Join-Path (Split-Path -Parent $targetDirectory) 'dockerfiles') "Dockerfile.$profileName"
-        if (-not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'profiles/templates/Dockerfile.profile') -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.profile') -PathType Leaf)) {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profileDockerfile) | Out-Null
-            Copy-Item -LiteralPath (Join-Path $AgentHome 'profiles/templates/Dockerfile.profile') -Destination $profileDockerfile
+            Copy-Item -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.profile') -Destination $profileDockerfile
         }
     }
-    Write-Output "Wrote profile: $profilePath"
+    Write-Output "Wrote image configuration: $profilePath"
     if ($legacyMigration) { Backup-LegacyVersions $legacyPath }
 }
 

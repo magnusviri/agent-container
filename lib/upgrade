@@ -4,7 +4,7 @@ set -euo pipefail
 # Each migration owns its detection and changes. Add future migration names to
 # this ordered list; detection is repeated after each preceding migration.
 agent_home="${AI_AGENT_HOME:-$HOME/.agent-container}"
-migrations=(migration_0_1_to_0_2)
+migrations=(migration_profiles_to_images migration_0_1_to_0_2)
 check=0
 for option in "$@"; do
     case "$option" in
@@ -70,6 +70,18 @@ migration_0_1_to_0_2_merge() {
     return 1
 }
 
+migration_profiles_to_images_needed() {
+    [[ -e "$agent_home/profiles" || -L "$agent_home/profiles" ]]
+}
+
+migration_profiles_to_images_apply() {
+    if ! migration_0_1_to_0_2_merge "$agent_home/profiles" "$agent_home/images"; then
+        echo "Resolve the skipped items manually and run upgrade again." >&2
+        return 1
+    fi
+    printf 'Moved image configurations to %s\n' "$agent_home/images"
+}
+
 migration_0_1_to_0_2_apply() {
     local volumes_dir="$agent_home/volumes" conflicts=0
     local name source_path destination_path legacy_file profile backup temp_profile valid line key value
@@ -88,14 +100,14 @@ migration_0_1_to_0_2_apply() {
     # Migrate supported 0.1.x settings without executing the configuration file.
     legacy_file="$agent_home/versions.env"
     if [[ -f "$legacy_file" ]]; then
-        profile="$agent_home/profiles/dev.env"
+        profile="$agent_home/images/dev.env"
         backup="$legacy_file.0.1.x.bak"
         if [[ -e "$profile" || -L "$profile" || -e "$backup" || -L "$backup" ]]; then
-            printf 'Skipped %s: profile or backup already exists; resolve manually.\n' "$legacy_file" >&2
+            printf 'Skipped %s: image or backup already exists; resolve manually.\n' "$legacy_file" >&2
             conflicts=1
         else
-            mkdir -p "$agent_home/profiles"
-            temp_profile="$(mktemp "$agent_home/profiles/.dev.XXXXXX")"
+            mkdir -p "$agent_home/images"
+            temp_profile="$(mktemp "$agent_home/images/.dev.XXXXXX")"
             printf '# Migrated from versions.env; review the backup for unsupported settings.\nPROFILE_KIND=dev\nPROFILE_VERSION=1\nPARENT_PROFILE=core\n' > "$temp_profile"
             valid=1
             while IFS= read -r line || [[ -n "$line" ]]; do
@@ -115,7 +127,7 @@ migration_0_1_to_0_2_apply() {
                 mv -n "$temp_profile" "$profile"
                 if [[ -e "$temp_profile" ]]; then
                     rm -f "$temp_profile"
-                    echo "Profile already exists: $profile" >&2
+                    echo "Image already exists: $profile" >&2
                     conflicts=1
                 else
                     mv -n "$legacy_file" "$backup"
@@ -124,7 +136,7 @@ migration_0_1_to_0_2_apply() {
                         conflicts=1
                     else
                         printf 'Migrated configuration to %s; review unsupported settings in %s.\n' "$profile" "$backup"
-                        echo 'Select the dev profile and rebuild the image; existing 0.1.x containers are not reused.'
+                        echo 'Select the dev image and rebuild the image; existing 0.1.x containers are not reused.'
                     fi
                 fi
             else

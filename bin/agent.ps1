@@ -3,16 +3,16 @@
 $ErrorActionPreference = 'Stop'
 $Arguments = @($args)
 $script:AgentLauncherPath = $PSCommandPath
-. (Join-Path $PSScriptRoot '../lib/profiles.ps1')
+. (Join-Path $PSScriptRoot '../lib/images.ps1')
 $ContainerPath = '/home/agent/.local/bin:/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 function Show-Usage {
     @'
 Usage:
-  agent [options] [PROFILE]
+  agent [options] [IMAGE]
   agent init
   agent upgrade
-  agent build [PROFILE] [docker-build-options...]
+  agent build [IMAGE] [docker-build-options...]
   agent root [command...]
   agent stop
   agent delete
@@ -35,26 +35,26 @@ Behavior:
       the container.
 
   agent upgrade
-      Move legacy state into volumes and migrate versions.env to a dev profile.
+      Move legacy state into volumes and migrate versions.env to a dev image.
 
-  agent build [PROFILE] [OPTIONS...]
-      Build the selected profile image. Options are passed to the selected
+  agent build [IMAGE] [OPTIONS...]
+      Build the selected image. Options are passed to the selected
       container runtime's build command.
 
-  agent PROFILE
-      Start an interactive shell in a configured profile (such as dev or ops).
-      Without PROFILE, the core profile is used.
+  agent IMAGE
+      Start an interactive shell in a configured image (such as dev or ops).
+      Without IMAGE, the core image is used.
 
   agent init
-      Interactively create or update a profile, then configure the
+      Interactively create or update an image, then configure the
       launcher itself. Use --defaults-file FILE --yes for unattended setup,
-      and --no-shortcuts when automation should only generate the profile.
-      Profiles are stored in AI_AGENT_HOME/profiles.
-      If the core profile and its Dockerfile already exist, profile creation
+      and --no-shortcuts when automation should only generate the image configuration.
+      Image configurations are stored in AI_AGENT_HOME/images.
+      If the core image and its Dockerfile already exist, image creation
       is skipped and PowerShell integration is still configured.
 
       If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
-      values, requires confirmation, writes the dev profile, and renames it to
+      values, requires confirmation, writes the dev image, and renames it to
       versions.env.0.1.x.bak.
 
       Adds the launcher directory to PATH:
@@ -205,14 +205,14 @@ Environment:
         ~/.agent-container
 
   AI_AGENT_IMAGE
-      Image repository/tag prefix for generated profile images.
+      Image repository/tag prefix for generated images.
 
       Default:
         agent-container:VERSION
 
   AI_AGENT_VERSION
       Agent container release version. This controls the default image tag and
-      the version label added when the profile image is built.
+      the version label added when the image is built.
 
       Default: the VERSION file in AI_AGENT_HOME
 
@@ -503,7 +503,7 @@ function Assert-CodexControlSocketIsolated {
     param([string] $Container)
 
     if (-not (Test-CodexControlSocketIsolated $Container)) {
-        throw "This workspace container predates Codex control-socket isolation and cannot be reused safely. Delete it, then run agent [PROFILE]."
+        throw "This workspace container predates Codex control-socket isolation and cannot be reused safely. Delete it, then run agent [IMAGE]."
     }
 }
 
@@ -680,7 +680,7 @@ try {
     } else {
         [System.IO.Path]::GetFullPath((Join-Path $HOME '.agent-container'))
     }
-    $upgradeScript = Join-Path $PSScriptRoot 'upgrade.ps1'
+    $upgradeScript = Join-Path $PSScriptRoot '../lib/upgrade.ps1'
     if ($Arguments.Count -and $Arguments[0] -eq 'upgrade') {
         if ($Arguments.Count -ne 1) { throw 'Usage: agent upgrade' }
         & $upgradeScript -Upgrade -AgentHome $script:AgentHome
@@ -885,7 +885,7 @@ try {
 
     $builtIn = if ($Command.Count) { $Command[0] } else { '' }
     if ($builtIn -in @('exec', 'codex', 'claude', 'opencode')) {
-        throw "'agent $builtIn' was removed in 0.2. Use 'agent [PROFILE]' to open a shell (for example: agent dev)."
+        throw "'agent $builtIn' was removed in 0.2. Use 'agent [IMAGE]' to open a shell (for example: agent dev)."
     }
     if ($builtIn -eq 'init') {
         if ($CredentialsRequested) {
@@ -1070,7 +1070,7 @@ function agent {
     }
 
     if ($Command.Count -and $builtIn -notin @('codex', 'claude', 'opencode')) {
-        throw "Custom commands are no longer supported; use 'agent [PROFILE]' to open an interactive shell."
+        throw "Custom commands are no longer supported; use 'agent [IMAGE]' to open an interactive shell."
     }
 
     $runningContainer = Get-MatchingContainer
@@ -1107,7 +1107,7 @@ function agent {
         if ($ForwardPorts.Count -and -not (Test-RequestedForwardsConfigured $runningContainer $ForwardPorts)) {
             Throw-ForwardsRequireNewContainer
         }
-        throw "An agent container is already running for this workspace:`n  $script:Workspace`n`nContainer:`n  $runningContainer`n`nUse one of:`n  agent [PROFILE]`n  agent root [command]`n  agent stop`n  agent delete"
+        throw "An agent container is already running for this workspace:`n  $script:Workspace`n`nContainer:`n  $runningContainer`n`nUse one of:`n  agent [IMAGE]`n  agent root [command]`n  agent stop`n  agent delete"
     }
 
     Assert-AgentImage

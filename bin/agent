@@ -21,9 +21,9 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
 fi
 
 # A successful interactive migration returns 10 to stop the original command.
-upgrade_script="$AGENT_HOME/bin/upgrade"
+upgrade_script="$AGENT_HOME/lib/upgrade"
 if [[ ! -f "$upgrade_script" ]]; then
-    upgrade_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/upgrade"
+    upgrade_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/../lib/upgrade"
 fi
 if [[ "${1:-}" == upgrade ]]; then
     [[ $# -eq 1 ]] || { echo "Usage: agent upgrade" >&2; exit 1; }
@@ -66,12 +66,12 @@ fi
 WORKSPACE="$(pwd -P)"
 
 # Prefer the agent home so installed launcher shortcuts find the same library.
-profiles_script="$AGENT_HOME/lib/profiles"
-if [[ ! -f "$profiles_script" ]]; then
-    profiles_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/../lib/profiles"
+images_script="$AGENT_HOME/lib/images"
+if [[ ! -f "$images_script" ]]; then
+    images_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/../lib/images"
 fi
-# shellcheck source=lib/profiles
-source "$profiles_script"
+# shellcheck source=lib/images
+source "$images_script"
 
 WORKSPACE_ID="$(
     printf '%s' "$WORKSPACE" \
@@ -169,10 +169,10 @@ usage() {
     cat <<'EOF'
 Usage:
   agent [options]
-  agent run PROFILE [options]
+  agent run IMAGE [options]
   agent init
   agent upgrade
-  agent build [PROFILE] [docker-build-options...]
+  agent build [IMAGE] [docker-build-options...]
   agent root [command...]
   agent stop
   agent delete
@@ -189,34 +189,34 @@ Behavior:
       When the last interactive terminal exits, the container is stopped.
       The launcher then asks whether to keep or delete the stopped container.
 
-      If no container exists, show the configured profiles and ask which one
-      to create. Use `agent run PROFILE` to select one non-interactively.
+      If no container exists, show the configured images and ask which one
+      to create. Use `agent run IMAGE` to select one non-interactively.
 
       If the configured image does not exist, offer to build it before starting
       the container.
 
   agent upgrade
-      Move legacy state into volumes and migrate versions.env to a dev profile.
+      Move legacy state into volumes and migrate versions.env to a dev image.
 
-  agent build [PROFILE] [OPTIONS...]
-      Build the selected profile image. Options are passed to the selected
+  agent build [IMAGE] [OPTIONS...]
+      Build the selected image. Options are passed to the selected
       container runtime's build command.
 
-  agent run PROFILE
-      Start an interactive shell in the named profile (such as dev or ops).
-      If a different profile container already exists for this workspace, choose
-      whether to use it or delete it and create the requested profile.
+  agent run IMAGE
+      Start an interactive shell in the named image (such as dev or ops).
+      If a different image container already exists for this workspace, choose
+      whether to use it or delete it and create the requested image.
 
   agent init
-      Interactively create or update a profile, then configure the
+      Interactively create or update an image, then configure the
       launcher itself. Use --defaults-file FILE --yes for unattended setup,
-      and --no-shortcuts when automation should only generate the profile.
-      Profiles are stored in AI_AGENT_HOME/profiles.
-      If the core profile and its Dockerfile already exist, profile creation
+      and --no-shortcuts when automation should only generate the image configuration.
+      Image configurations are stored in AI_AGENT_HOME/images.
+      If the core image and its Dockerfile already exist, image creation
       is skipped and shell integration is still configured.
 
       If AI_AGENT_HOME/versions.env exists, init previews its supported 0.1.x
-      values, requires confirmation, writes the dev profile, and renames it to
+      values, requires confirmation, writes the dev image, and renames it to
       versions.env.0.1.x.bak.
 
       Adds the launcher directory to PATH:
@@ -289,7 +289,7 @@ Options:
       delete the container first:
 
         agent delete
-        agent run PROFILE -p 3000
+        agent run IMAGE -p 3000
 
       When a new container would have no published ports, the launcher asks
       for confirmation because ports cannot be added later.
@@ -366,14 +366,14 @@ Environment:
         ~/.agent-container
 
   AI_AGENT_IMAGE
-      Image repository/tag prefix for generated profile images.
+      Image repository/tag prefix for generated images.
 
       Default:
         agent-container:VERSION
 
   AI_AGENT_VERSION
       Agent container release version. This controls the default image tag and
-      the version label added when the profile image is built.
+      the version label added when the image is built.
 
       Default: the VERSION file in AI_AGENT_HOME
 
@@ -625,7 +625,7 @@ codex_control_socket_requires_new_container() {
     echo "and consume excessive host CPU." >&2
     echo "Delete it and start a new container:" >&2
     echo "  agent delete" >&2
-    echo "  agent run PROFILE" >&2
+    echo "  agent run IMAGE" >&2
     exit 1
 }
 
@@ -966,7 +966,7 @@ forwards_require_new_container() {
     echo "This container is already created without the requested SSH forwards." >&2
     echo "Delete it and start over with the forwarding option:" >&2
     echo "  agent delete" >&2
-    echo "  agent run PROFILE --forward-port PORT" >&2
+    echo "  agent run IMAGE --forward-port PORT" >&2
     exit 1
 }
 
@@ -977,7 +977,7 @@ ports_require_new_container() {
     echo >&2
     echo "Delete the container and start over with the port option:" >&2
     echo "  agent delete" >&2
-    echo "  agent run PROFILE -p PORT" >&2
+    echo "  agent run IMAGE -p PORT" >&2
     exit 1
 }
 
@@ -1035,8 +1035,8 @@ credentials_require_new_container() {
     echo "Credential mounts can only be configured when creating a container." >&2
     echo "Stop the running workspace container, then relaunch with the credential option:" >&2
     echo "  agent stop" >&2
-    echo "  agent run PROFILE --credentials DIR" >&2
-    echo "  agent run PROFILE --credentials-ro DIR" >&2
+    echo "  agent run IMAGE --credentials DIR" >&2
+    echo "  agent run IMAGE --credentials-ro DIR" >&2
     exit 1
 }
 
@@ -1044,7 +1044,7 @@ egress_limit_requires_new_container() {
     echo "The egress limit can only be configured when creating a container." >&2
     echo "Delete the existing workspace container, then relaunch with:" >&2
     echo "  agent delete" >&2
-    echo "  agent run PROFILE --limit-egress-to-host-port PORT[,PORT...]" >&2
+    echo "  agent run IMAGE --limit-egress-to-host-port PORT[,PORT...]" >&2
     exit 1
 }
 
@@ -1211,7 +1211,7 @@ fi
 # explicit instead of treating them as unknown profiles so upgrades get a
 # useful migration path.
 if [[ ${#COMMAND[@]} -gt 0 ]] && [[ "${COMMAND[0]}" =~ ^(exec|codex|claude|opencode)$ ]]; then
-    echo "'agent ${COMMAND[0]}' was removed in 0.2. Use 'agent run PROFILE' to open a shell (for example: agent run dev)." >&2
+    echo "'agent ${COMMAND[0]}' was removed in 0.2. Use 'agent run IMAGE' to open a shell (for example: agent run dev)." >&2
     exit 1
 fi
 
@@ -1498,7 +1498,7 @@ if [[ ${#COMMAND[@]} -gt 0 ]] \
     && [[ "${COMMAND[0]}" != "codex" ]] \
     && [[ "${COMMAND[0]}" != "claude" ]] \
     && [[ "${COMMAND[0]}" != "opencode" ]]; then
-    echo "Custom commands are no longer supported; use 'agent run PROFILE' to open an interactive shell." >&2
+    echo "Custom commands are no longer supported; use 'agent run IMAGE' to open an interactive shell." >&2
     exit 1
 fi
 
@@ -1609,7 +1609,7 @@ if [[ -n "$RUNNING_CONTAINER" ]]; then
 
     echo "Use one of:"
     echo "  agent"
-    echo "  agent run PROFILE"
+    echo "  agent run IMAGE"
     echo "  agent root [command]"
     echo "  agent stop"
     echo "  agent delete"

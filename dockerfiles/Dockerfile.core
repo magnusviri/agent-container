@@ -2,7 +2,7 @@
 #
 # The core layer intentionally contains only the common launcher/runtime
 # essentials. Language runtimes, coding agents, and operations tools live in
-# generated profile layers (profiles/templates/Dockerfile.profile).
+# generated profile layers (images/templates/Dockerfile.profile).
 ARG DEBIAN_VERSION=bookworm-slim
 FROM debian:${DEBIAN_VERSION}
 
@@ -52,10 +52,10 @@ RUN chmod 0755 /usr/local/bin/agent-entrypoint
 
 ARG PROJECT_VERSION=dev
 ARG PROFILE_VERSION=1
-COPY install-profile /tmp/agent-profile/install-profile
+COPY create-image /tmp/agent-profile/create-image
 ARG PROFILE_CONTENT=
 RUN printf '%s\n' "$PROFILE_CONTENT" > /tmp/agent-profile/profile.env \
-    && /bin/bash /tmp/agent-profile/install-profile /tmp/agent-profile/profile.env \
+    && /bin/bash /tmp/agent-profile/create-image /tmp/agent-profile/profile.env \
     && rm -rf /tmp/agent-profile
 LABEL org.opencontainers.image.title="agent-container-core" \
     org.opencontainers.image.version="${PROJECT_VERSION}" \
