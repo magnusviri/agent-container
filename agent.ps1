@@ -9,6 +9,7 @@ function Show-Usage {
 Usage:
   agent [options] [PROFILE]
   agent init
+  agent upgrade
   agent build [PROFILE] [docker-build-options...]
   agent root [command...]
   agent stop
@@ -30,6 +31,9 @@ Behavior:
 
       If the configured image does not exist, offer to build it before starting
       the container.
+
+  agent upgrade
+      Move legacy agent state directories into volumes.
 
   agent build [PROFILE] [OPTIONS...]
       Build the selected profile image. Options are passed to the selected
@@ -222,16 +226,16 @@ Environment:
 Persistent state:
   The following directories are mounted into every agent container:
 
-    ~/.agent-container/.codex
+    ~/.agent-container/volumes/.codex
         -> /home/agent/.codex
 
-    ~/.agent-container/.claude
+    ~/.agent-container/volumes/.claude
         -> /home/agent/.claude
 
-    ~/.agent-container/.config/opencode
+    ~/.agent-container/volumes/.config/opencode
         -> /home/agent/.config/opencode
 
-    ~/.agent-container/.local/share/opencode
+    ~/.agent-container/volumes/.local/share/opencode
         -> /home/agent/.local/share/opencode
 
 Workspace:
@@ -543,14 +547,13 @@ function Invoke-AgentBuild {
     param([string[]] $DockerBuildArguments = @())
 
     $buildArguments = [System.Collections.Generic.List[string]]::new()
-    $generatedDirectory = Join-Path $script:AgentHome '.agent-container/generated'
-    $generatedDockerfile = Join-Path $generatedDirectory "Dockerfile.$($script:Profile.Name).$($script:Profile.Hash)"
-    New-Item -ItemType Directory -Force -Path $generatedDirectory | Out-Null
-    $profileDockerfile = if ($script:Profile.Name -eq 'core') { Join-Path $script:AgentHome 'Dockerfile.core' } else { Join-Path $script:AgentHome "profiles/Dockerfile.$($script:Profile.Name)" }
+    $profileDockerfile = if ($script:Profile.Name -eq 'core') { Join-Path $script:AgentHome 'Dockerfile.core' } else { Join-Path $script:AgentHome "dockerfiles/Dockerfile.$($script:Profile.Name)" }
+    $projectDockerfile = Join-Path (Get-Location) ".agent-container/dockerfiles/Dockerfile.$($script:Profile.Name)"
+    if ($script:Profile.Name -ne 'core' -and (Test-Path -LiteralPath $projectDockerfile -PathType Leaf)) { $profileDockerfile = $projectDockerfile }
     if ($script:Profile.Name -ne 'core' -and -not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profileDockerfile) | Out-Null
         Copy-Item -LiteralPath (Join-Path $script:AgentHome 'profiles/templates/Dockerfile.profile') -Destination $profileDockerfile
     }
-    Copy-Item -LiteralPath $profileDockerfile -Destination $generatedDockerfile -Force
 
     foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) {
         if ($key -in @('PROFILE_KIND', 'PARENT_PROFILE', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE')) { continue }
@@ -564,7 +567,7 @@ function Invoke-AgentBuild {
         if ($LASTEXITCODE -ne 0) { throw "Parent profile build failed with exit code $LASTEXITCODE." }
     }
     $baseArguments = if ($script:Profile.ParentName) { @('--build-arg', "BASE_IMAGE=$($script:ParentImage)") } else { @() }
-    $arguments = @('build') + $buildArguments.ToArray() + $baseArguments + @('--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $generatedDockerfile, $script:AgentHome)
+    $arguments = @('build') + $buildArguments.ToArray() + $baseArguments + @('--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $profileDockerfile, $script:AgentHome)
     Write-CommandLog $arguments
     & docker @arguments
     if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
@@ -717,7 +720,7 @@ function Resolve-AgentProfile {
         (Join-Path $globalProfiles "$Profile.env"),
         (Join-Path $projectProfiles "$Profile.env")
     )
-    if (-not ($profileFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
+    if ($Profile -ne 'core' -and -not ($profileFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
         $names = @(
             (Get-ChildItem -LiteralPath $globalProfiles -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
             (Get-ChildItem -LiteralPath (Join-Path $globalProfiles 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
@@ -938,8 +941,9 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
     }
     Set-Content -LiteralPath $profilePath -Value $contents -Encoding ASCII
     if ($profileName -ne 'core') {
-        $profileDockerfile = Join-Path $targetDirectory "Dockerfile.$profileName"
+        $profileDockerfile = Join-Path (Join-Path (Split-Path -Parent $targetDirectory) 'dockerfiles') "Dockerfile.$profileName"
         if (-not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'profiles/templates/Dockerfile.profile') -PathType Leaf)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profileDockerfile) | Out-Null
             Copy-Item -LiteralPath (Join-Path $AgentHome 'profiles/templates/Dockerfile.profile') -Destination $profileDockerfile
         }
     }
@@ -952,6 +956,27 @@ try {
         [System.IO.Path]::GetFullPath($env:AI_AGENT_HOME)
     } else {
         [System.IO.Path]::GetFullPath((Join-Path $HOME '.agent-container'))
+    }
+    $upgradeScript = Join-Path $PSScriptRoot 'upgrade.ps1'
+    if ($Arguments.Count -and $Arguments[0] -eq 'upgrade') {
+        if ($Arguments.Count -ne 1) { throw 'Usage: agent upgrade' }
+        & $upgradeScript -AgentHome $script:AgentHome
+        exit $LASTEXITCODE
+    }
+    $upgradeNeeded = @('.codex', '.claude', '.config', '.local') | Where-Object {
+        Test-Path -LiteralPath (Join-Path $script:AgentHome $_)
+    }
+    if ($upgradeNeeded -and ($Arguments.Count -eq 0 -or $Arguments[0] -notin @('--help', '-h', '--version'))) {
+        if ([Console]::IsInputRedirected -or [Console]::IsErrorRedirected) {
+            throw "Legacy agent state needs upgrading. Run 'agent upgrade' before continuing."
+        }
+        $answer = Read-Host 'Legacy agent state found. Run upgrade now? [y/N]'
+        if ($answer -match '^[Yy]([Ee][Ss])?$') {
+            & $upgradeScript -AgentHome $script:AgentHome
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Output 'Upgrade complete. Please re-run your original command.'
+            exit 0
+        }
     }
     $versionFile = Join-Path $script:AgentHome 'VERSION'
     if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
@@ -1507,7 +1532,7 @@ function agent {
         }
     }
 
-    $stateDirectories = @('.codex', '.claude', '.config/opencode', '.local/share/opencode')
+    $stateDirectories = @('volumes/.codex', 'volumes/.claude', 'volumes/.config/opencode', 'volumes/.local/share/opencode')
     foreach ($relativePath in $stateDirectories) {
         New-Item -ItemType Directory -Force -Path (Join-Path $script:AgentHome $relativePath) | Out-Null
     }
@@ -1528,14 +1553,14 @@ function agent {
         # is told the surrounding environment is already a sandbox.
         '--env', 'IS_SANDBOX=1',
         '--volume', "$($script:Workspace):/workspace",
-        '--volume', "$(Join-Path $script:AgentHome '.codex'):/home/agent/.codex",
+        '--volume', "$(Join-Path $script:AgentHome 'volumes/.codex'):/home/agent/.codex",
         # Codex app-server creates a Unix-domain control socket here. Keep it
         # out of the host-backed Codex state mount to avoid host filesystem
         # event forwarding for a live socket.
         '--tmpfs', '/home/agent/.codex/app-server-control:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700',
-        '--volume', "$(Join-Path $script:AgentHome '.claude'):/home/agent/.claude",
-        '--volume', "$(Join-Path $script:AgentHome '.config/opencode'):/home/agent/.config/opencode",
-        '--volume', "$(Join-Path $script:AgentHome '.local/share/opencode'):/home/agent/.local/share/opencode"
+        '--volume', "$(Join-Path $script:AgentHome 'volumes/.claude'):/home/agent/.claude",
+        '--volume', "$(Join-Path $script:AgentHome 'volumes/.config/opencode'):/home/agent/.config/opencode",
+        '--volume', "$(Join-Path $script:AgentHome 'volumes/.local/share/opencode'):/home/agent/.local/share/opencode"
     ) | ForEach-Object { $runArguments.Add($_) }
 
     $entrypointArguments = [System.Collections.Generic.List[string]]::new()
@@ -1572,9 +1597,9 @@ exec /usr/local/bin/agent-entrypoint "$@"
     # changing the host checkout. Linux containers use the tracked symlinks to
     # the canonical file installed in the image.
     $canonicalInstructions = Join-Path $script:AgentHome 'AGENTS-CONTAINER.md'
-    $codexInstructions = Join-Path $script:AgentHome '.codex/AGENTS.md'
-    $claudeInstructions = Join-Path $script:AgentHome '.claude/CLAUDE.md'
-    $openCodeInstructions = Join-Path $script:AgentHome '.config/opencode/AGENTS.md'
+    $codexInstructions = Join-Path $script:AgentHome 'volumes/.codex/AGENTS.md'
+    $claudeInstructions = Join-Path $script:AgentHome 'volumes/.claude/CLAUDE.md'
+    $openCodeInstructions = Join-Path $script:AgentHome 'volumes/.config/opencode/AGENTS.md'
     if ((Test-Path -LiteralPath $canonicalInstructions -PathType Leaf) -and
         (Test-GitSymlinkPlaceholder $codexInstructions '/usr/local/share/agent-container/AGENTS.md')) {
         @('--volume', "${canonicalInstructions}:/home/agent/.codex/AGENTS.md:ro") |

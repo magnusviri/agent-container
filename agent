@@ -25,6 +25,36 @@ if [[ "${1:-}" == --version ]]; then
     exit 0
 fi
 
+# Handle legacy state before resolving profiles or accessing the container runtime.
+upgrade_script="$AGENT_HOME/upgrade"
+if [[ ! -f "$upgrade_script" ]]; then
+    upgrade_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/upgrade"
+fi
+if [[ "${1:-}" == upgrade ]]; then
+    [[ $# -eq 1 ]] || { echo "Usage: agent upgrade" >&2; exit 1; }
+    AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script"
+    exit $?
+fi
+upgrade_needed=0
+for legacy_state in .codex .claude .config .local; do
+    if [[ -e "$AGENT_HOME/$legacy_state" || -L "$AGENT_HOME/$legacy_state" ]]; then
+        upgrade_needed=1
+        break
+    fi
+done
+if [[ "$upgrade_needed" == 1 && "${1:-}" != --help && "${1:-}" != -h ]]; then
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        echo "Legacy agent state needs upgrading. Run 'agent upgrade' before continuing." >&2
+        exit 1
+    fi
+    read -r -p "Legacy agent state found. Run upgrade now? [y/N] " upgrade_answer || exit 1
+    if [[ "$upgrade_answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+        AI_AGENT_HOME="$AGENT_HOME" bash "$upgrade_script"
+        echo "Upgrade complete. Please re-run your original command."
+        exit 0
+    fi
+fi
+
 # A launcher checkout supplies the default release tag, while callers can
 # deliberately select another compatible agent-container release. Keep this
 # distinct from AI_AGENT_IMAGE, which selects the image repository/tag prefix.
@@ -178,7 +208,7 @@ if [[ ":$PROFILE_STACK:" == *":$PROFILE:"* ]]; then
     echo "Profile inheritance cycle: ${PROFILE_STACK:+$PROFILE_STACK -> }$PROFILE" >&2
     exit 1
 fi
-if [[ ! -f "$PROFILE_PRESET_FILE" && ! -f "$GLOBAL_PROFILE_FILE" && ! -f "$PROJECT_PROFILE_FILE" ]]; then
+if [[ "$PROFILE" != core && ! -f "$PROFILE_PRESET_FILE" && ! -f "$GLOBAL_PROFILE_FILE" && ! -f "$PROJECT_PROFILE_FILE" ]]; then
     configured_profiles="$(list_configured_profiles)"
     echo "Unknown profile '$PROFILE'. Configured profiles: ${configured_profiles:-none}." >&2
     exit 1
@@ -394,6 +424,7 @@ Usage:
   agent [options]
   agent run PROFILE [options]
   agent init
+  agent upgrade
   agent build [PROFILE] [docker-build-options...]
   agent root [command...]
   agent stop
@@ -416,6 +447,9 @@ Behavior:
 
       If the configured image does not exist, offer to build it before starting
       the container.
+
+  agent upgrade
+      Move legacy agent state directories into volumes.
 
   agent build [PROFILE] [OPTIONS...]
       Build the selected profile image. Options are passed to the selected
@@ -608,16 +642,16 @@ Environment:
 Persistent state:
   The following directories are mounted into every agent container:
 
-    ~/.agent-container/.codex
+    ~/.agent-container/volumes/.codex
         -> /home/agent/.codex
 
-    ~/.agent-container/.claude
+    ~/.agent-container/volumes/.claude
         -> /home/agent/.claude
 
-    ~/.agent-container/.config/opencode
+    ~/.agent-container/volumes/.config/opencode
         -> /home/agent/.config/opencode
 
-    ~/.agent-container/.local/share/opencode
+    ~/.agent-container/volumes/.local/share/opencode
         -> /home/agent/.local/share/opencode
 
 Workspace:
@@ -883,8 +917,9 @@ write_profile_from_init() {
         done
     } > "$temp_file"
     mv "$temp_file" "$target_file"
-    if [[ "$profile_name" != core && ! -f "$target_dir/Dockerfile.$profile_name" && -f "$AGENT_HOME/profiles/templates/Dockerfile.profile" ]]; then
-        cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "$target_dir/Dockerfile.$profile_name"
+    if [[ "$profile_name" != core && ! -f "${target_dir%/profiles}/dockerfiles/Dockerfile.$profile_name" && -f "$AGENT_HOME/profiles/templates/Dockerfile.profile" ]]; then
+        mkdir -p "${target_dir%/profiles}/dockerfiles"
+        cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "${target_dir%/profiles}/dockerfiles/Dockerfile.$profile_name"
     fi
     echo "Wrote profile: $target_file"
 }
@@ -1241,21 +1276,21 @@ start_and_attach_container() {
 }
 
 build_image() {
-    local key value generated_dir generated_dockerfile profile_dockerfile
+    local key value profile_dockerfile
     local -a build_args=()
     local -a parent_build_args=()
     local -a docker_build_args=("$@")
 
-    generated_dir="$AGENT_HOME/.agent-container/generated"
-    generated_dockerfile="$generated_dir/Dockerfile.${PROFILE}.${PROFILE_HASH}"
-    mkdir -p "$generated_dir"
-    profile_dockerfile="$AGENT_HOME/profiles/Dockerfile.${PROFILE}"
+    profile_dockerfile="$AGENT_HOME/dockerfiles/Dockerfile.${PROFILE}"
+    if [[ -f "$WORKSPACE/.agent-container/dockerfiles/Dockerfile.${PROFILE}" ]]; then
+        profile_dockerfile="$WORKSPACE/.agent-container/dockerfiles/Dockerfile.${PROFILE}"
+    fi
     if [[ "$PROFILE" == core ]]; then
         profile_dockerfile="$AGENT_HOME/Dockerfile.core"
     elif [[ ! -f "$profile_dockerfile" ]]; then
+        mkdir -p "${profile_dockerfile%/*}"
         cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "$profile_dockerfile"
     fi
-    cp "$profile_dockerfile" "$generated_dockerfile"
 
     # The resolved file is already sorted and contains no executable shell
     # syntax. Pass it only as Docker build arguments, never through eval/source.
@@ -1276,7 +1311,7 @@ build_image() {
         --build-arg "PROJECT_VERSION=$AGENT_VERSION" \
         "${docker_build_args[@]}" \
         --tag "$IMAGE" \
-        -f "$generated_dockerfile" \
+        -f "$profile_dockerfile" \
         "$AGENT_HOME"
 }
 
@@ -2373,10 +2408,10 @@ fi
 # -----------------------------------------------------------------------------
 
 mkdir -p \
-    "$AGENT_HOME/.codex" \
-    "$AGENT_HOME/.claude" \
-    "$AGENT_HOME/.config/opencode" \
-    "$AGENT_HOME/.local/share/opencode"
+    "$AGENT_HOME/volumes/.codex" \
+    "$AGENT_HOME/volumes/.claude" \
+    "$AGENT_HOME/volumes/.config/opencode" \
+    "$AGENT_HOME/volumes/.local/share/opencode"
 
 # -----------------------------------------------------------------------------
 # docker run arguments
@@ -2408,15 +2443,15 @@ RUN_ARGS=(
 
     --volume "$WORKSPACE:/workspace"
 
-    --volume "$AGENT_HOME/.codex:/home/agent/.codex"
+    --volume "$AGENT_HOME/volumes/.codex:/home/agent/.codex"
     # Codex app-server creates a Unix-domain control socket here. Keep it out
     # of the host-backed Codex state mount: filesystem event forwarding for a
     # live socket can otherwise consume excessive host CPU.
     --tmpfs
     "/home/agent/.codex/app-server-control:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700"
-    --volume "$AGENT_HOME/.claude:/home/agent/.claude"
-    --volume "$AGENT_HOME/.config/opencode:/home/agent/.config/opencode"
-    --volume "$AGENT_HOME/.local/share/opencode:/home/agent/.local/share/opencode"
+    --volume "$AGENT_HOME/volumes/.claude:/home/agent/.claude"
+    --volume "$AGENT_HOME/volumes/.config/opencode:/home/agent/.config/opencode"
+    --volume "$AGENT_HOME/volumes/.local/share/opencode:/home/agent/.local/share/opencode"
 )
 
 ENTRYPOINT_ARGS=()

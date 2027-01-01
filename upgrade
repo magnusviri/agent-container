@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Move the previous agent home state layout into the shared volumes directory.
+agent_home="${AI_AGENT_HOME:-$HOME/.agent-container}"
+volumes_dir="$agent_home/volumes"
+conflicts=0
+
+for name in .codex .claude .config .local; do
+    source_path="$agent_home/$name"
+    destination_path="$volumes_dir/$name"
+    [[ -e "$source_path" || -L "$source_path" ]] || continue
+    if [[ -e "$destination_path" || -L "$destination_path" ]]; then
+        printf 'Skipped %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
+        conflicts=1
+        continue
+    fi
+    mkdir -p "$volumes_dir"
+    mv -n "$source_path" "$destination_path"
+    if [[ -e "$source_path" || -L "$source_path" ]]; then
+        printf 'Could not move %s: destination already exists: %s\n' "$source_path" "$destination_path" >&2
+        conflicts=1
+        continue
+    fi
+    printf 'Moved %s to %s\n' "$source_path" "$destination_path"
+done
+
+if ((conflicts)); then
+    printf 'Resolve the skipped directories manually and run upgrade again.\n' >&2
+    exit 1
+fi

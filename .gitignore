@@ -1,8 +1,8 @@
-.codex/*
-!.codex/AGENTS.md
-.claude/*
-!.claude/CLAUDE.md
-.config/opencode/*
-!.config/opencode/AGENTS.md
-.local/share/opencode/*
+volumes/.codex/*
+!volumes/.codex/AGENTS.md
+volumes/.claude/*
+!volumes/.claude/CLAUDE.md
+volumes/.config/opencode/*
+!volumes/.config/opencode/AGENTS.md
+volumes/.local/share/opencode/*
 .DS_Store
