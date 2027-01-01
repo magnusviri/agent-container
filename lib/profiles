@@ -3,6 +3,21 @@
 # shellcheck disable=SC2034,SC2153
 # Profile management functions and launcher profile resolution. Sourced by agent.
 
+# Keep the profile settings in one place for init output and file generation.
+# Mirror these lists in profiles.ps1.
+PROFILE_VALUE_KEYS=(
+    AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION
+    GEMINI_CLI_VERSION COPILOT_CLI_VERSION RUBY_VERSION NODE_VERSION
+    PYTHON_VERSION RUST_VERSION GO_VERSION TERRAFORM_VERSION
+)
+PROFILE_INIT_KEYS=(AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND "${PROFILE_VALUE_KEYS[@]}")
+PROFILE_SUMMARY_KEYS=(PROFILE_KIND PROFILE_VERSION PARENT_PROFILE "${PROFILE_INIT_KEYS[@]}")
+# These settings are also exposed as environment variables in Dockerfile.profile.
+PROFILE_BUILD_ENV_KEYS=(
+    PYTHON_VERSION RUBY_VERSION NODE_VERSION RUST_VERSION GO_VERSION
+    TERRAFORM_VERSION CODEX_VERSION OPENCODE_VERSION
+)
+
 INIT_VALUE_KEYS=()
 INIT_SKIP_SHORTCUTS=0
 
@@ -100,7 +115,7 @@ migrate_legacy_versions() {
     done < "$legacy_file"
 
     echo "Legacy versions.env migration preview: dev (global)"
-    for key in AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+    for key in "${PROFILE_VALUE_KEYS[@]}"; do
         init_value_has "$key" && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
     done
     return 0
@@ -158,7 +173,7 @@ write_profile_from_init() {
         printf 'PROFILE_KIND=%s\n' "$(init_value_get PROFILE_KIND "$profile_name")"
         printf 'PROFILE_VERSION=%s\n' "$profile_version"
         [[ "$profile_name" == core ]] || printf 'PARENT_PROFILE=%s\n' "$(init_value_get PARENT_PROFILE core)"
-        for key in AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+        for key in "${PROFILE_INIT_KEYS[@]}"; do
             if ! init_value_has "$key" || [[ -z "$(init_value_get "$key")" ]]; then
                 continue
             fi
@@ -254,7 +269,7 @@ EOF
     fi
     target_dir="$GLOBAL_PROFILES_DIR"
     echo "Profile summary: $profile_name"
-    for key in PROFILE_KIND PROFILE_VERSION PARENT_PROFILE AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+    for key in "${PROFILE_SUMMARY_KEYS[@]}"; do
         init_value_has "$key" && [[ -n "$(init_value_get "$key")" ]] && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
     done
     if [[ "$assume_yes" != 1 ]]; then
@@ -271,17 +286,29 @@ EOF
 }
 
 build_image() {
-    local build_context status key value profile_content="" dockerfile=Dockerfile.core
+    local build_context status key value build_key profile_content="" dockerfile=Dockerfile.core
     local -a base_args=()
     if [[ -n "$PARENT_PROFILE" ]]; then
         AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" build || return $?
         dockerfile=Dockerfile.profile
-        base_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE" --build-arg "PROFILE_NAME=$PROFILE")
+        base_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE" --build-arg "PROFILE_NAME=$PROFILE" --build-arg "PROFILE_HASH=$PROFILE_HASH")
     fi
     build_context="$(mktemp -d "${TMPDIR:-/tmp}/agent-build.XXXXXX")" || return 1
     cp "$AGENT_HOME/dockerfiles/$dockerfile" "$AGENT_HOME/agent-entrypoint" "$AGENT_HOME/lib/install-profile" "$build_context/" || return 1
     while IFS=$'\t' read -r key value; do
         profile_content+="$key=$value"$'\n'
+        if [[ "$dockerfile" == Dockerfile.profile ]]; then
+            if [[ "$key" == CLAUDE_VERSION || "$key" == CLAUDE_CODE_VERSION ]]; then
+                base_args+=(--build-arg "CLAUDE_CODE_VERSION=$value")
+            else
+                for build_key in "${PROFILE_BUILD_ENV_KEYS[@]}"; do
+                    if [[ "$key" == "$build_key" ]]; then
+                        base_args+=(--build-arg "$key=$value")
+                        break
+                    fi
+                done
+            fi
+        fi
     done < "$PROFILE_RESOLVED_FILE"
     run_docker build "${base_args[@]}" --build-arg "PROFILE_CONTENT=$profile_content" --build-arg "PROFILE_VERSION=$PROFILE_VERSION" \
         --build-arg "PROJECT_VERSION=$AGENT_VERSION" "$@" \

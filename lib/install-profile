@@ -13,10 +13,15 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     versions["$key"]="$value"
 done < "$1"
 
+# Accept the Dockerfile's Claude name as well as the existing profile name.
+if [[ -z "${versions[CLAUDE_VERSION]:-}" ]]; then
+    versions[CLAUDE_VERSION]="${versions[CLAUDE_CODE_VERSION]:-}"
+fi
+
 # npm-based agents need Node even when the profile does not specify a version.
 # Reuse an inherited installation when available; otherwise install the LTS release.
 if [[ -z "${versions[NODE_VERSION]:-}" ]] && ! command -v npm >/dev/null; then
-    for key in CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION; do
+    for key in CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION GEMINI_CLI_VERSION COPILOT_CLI_VERSION; do
         if [[ -n "${versions[$key]:-}" ]]; then
             versions[NODE_VERSION]=lts
             break
@@ -24,7 +29,7 @@ if [[ -z "${versions[NODE_VERSION]:-}" ]] && ! command -v npm >/dev/null; then
     done
 fi
 
-for tool in node ruby python terraform; do
+for tool in node ruby python rust go terraform; do
     key="${tool^^}_VERSION"
     version="${versions[$key]:-}"
     if [[ -n "$version" ]]; then
@@ -33,7 +38,7 @@ for tool in node ruby python terraform; do
     fi
 done
 mise reshim
-for entry in 'CODEX_VERSION:@openai/codex' 'CLAUDE_VERSION:@anthropic-ai/claude-code' 'OPENCODE_VERSION:opencode-ai'; do
+for entry in 'CODEX_VERSION:@openai/codex' 'CLAUDE_VERSION:@anthropic-ai/claude-code' 'OPENCODE_VERSION:opencode-ai' 'GEMINI_CLI_VERSION:@google/gemini-cli' 'COPILOT_CLI_VERSION:@github/copilot'; do
     key="${entry%%:*}"
     version="${versions[$key]:-}"
     if [[ -n "$version" ]]; then
@@ -42,4 +47,4 @@ for entry in 'CODEX_VERSION:@openai/codex' 'CLAUDE_VERSION:@anthropic-ai/claude-
     fi
 done
 if command -v npm >/dev/null; then npm cache clean --force; fi
-rm -rf "${MISE_DATA_DIR:?}/downloads" /root/.cache/mise /root/.npm
+rm -rf "${MISE_DATA_DIR:?}/downloads" /root/.cache/mise /root/.npm /tmp/node-compile-cache
