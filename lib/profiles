@@ -1,0 +1,518 @@
+#!/usr/bin/env bash
+# Variables marked unused are part of the interface with the sourcing launcher.
+# shellcheck disable=SC2034,SC2153
+# Profile management functions and launcher profile resolution. Sourced by agent.
+
+INIT_VALUE_KEYS=()
+INIT_SKIP_SHORTCUTS=0
+
+# macOS still ships Bash 3.2, which has neither associative arrays nor `[[ -v
+# name ]]`. Init has a small, fixed set of values, so retain them in ordinary
+# variables and use these helpers for portable keyed access.
+init_values_reset() {
+    local key
+    for key in "${INIT_VALUE_KEYS[@]}"; do
+        unset "INIT_VALUE_$key"
+    done
+    INIT_VALUE_KEYS=()
+}
+
+init_value_set() {
+    local key="$1" value="$2" variable="INIT_VALUE_$1" known_key
+    for known_key in "${INIT_VALUE_KEYS[@]}"; do
+        [[ "$known_key" == "$key" ]] && {
+            printf -v "$variable" '%s' "$value"
+            return
+        }
+    done
+    INIT_VALUE_KEYS+=("$key")
+    printf -v "$variable" '%s' "$value"
+}
+
+init_value_has() {
+    local variable="INIT_VALUE_$1"
+    declare -p "$variable" >/dev/null 2>&1
+}
+
+init_value_get() {
+    local variable="INIT_VALUE_$1" default="${2:-}"
+    if init_value_has "$1"; then
+        printf '%s' "${!variable}"
+    else
+        printf '%s' "$default"
+    fi
+}
+
+# Read a deliberately small defaults format used by `agent init`.  It is the
+# same KEY=VALUE grammar as profiles, with PROFILE as an init-only key.  Keeping it data-only makes this safe to use in unattended setup.
+read_init_defaults() {
+    local defaults_file="$1" line key value
+    [[ -r "$defaults_file" ]] || {
+        echo "Defaults file is not readable: $defaults_file" >&2
+        return 1
+    }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        [[ "$line" == *=* ]] || { echo "Invalid defaults entry: $line" >&2; return 1; }
+        key="${line%%=*}"
+        value="${line#*=}"
+        [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ && "$value" != *$'\t'* ]] || {
+            echo "Invalid defaults entry: $line" >&2
+            return 1
+        }
+        init_value_set "$key" "$value"
+    done < "$defaults_file"
+}
+
+# Convert the 0.1.x flat configuration into the small set of profile inputs
+# understood by init.  Keep this mapping here (and mirrored in agent.ps1) so a
+# migration never has to execute a legacy file as shell code.
+migrate_legacy_versions() {
+    local legacy_file="$1" line key value mapped_key backup_file
+    [[ -r "$legacy_file" ]] || return 0
+    backup_file="${legacy_file}.0.1.x.bak"
+    [[ ! -e "$backup_file" ]] || {
+        echo "Legacy backup already exists: $backup_file. Refusing to overwrite it." >&2
+        return 1
+    }
+    init_values_reset
+    init_value_set PROFILE dev
+    init_value_set PROFILE_KIND dev
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        [[ "$line" == *=* ]] || { echo "Malformed legacy versions.env entry: $line" >&2; return 1; }
+        key="${line%%=*}"
+        value="${line#*=}"
+        [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ && "$value" != *$'\t'* ]] || {
+            echo "Malformed legacy versions.env entry: $line" >&2; return 1
+        }
+        case "$key" in
+            AI_AGENT_IMAGE|CODEX_VERSION|OPENCODE_VERSION|RUBY_VERSION|NODE_VERSION|PYTHON_VERSION|TERRAFORM_VERSION)
+                mapped_key="$key" ;;
+            CLAUDE_CODE_VERSION) mapped_key=CLAUDE_VERSION ;;
+            *) continue ;;
+        esac
+        # An empty legacy value deliberately means omitted.  It is retained in
+        # INIT_VALUES for the preview but not written as a profile setting.
+        init_value_set "$mapped_key" "$value"
+    done < "$legacy_file"
+
+    echo "Legacy versions.env migration preview: dev (global)"
+    for key in AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+        init_value_has "$key" && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
+    done
+    return 0
+}
+
+backup_legacy_versions() {
+    local legacy_file="$1" backup_file
+    backup_file="${legacy_file}.0.1.x.bak"
+    if [[ -e "$backup_file" ]]; then
+        echo "Legacy backup already exists: $backup_file; leaving it unchanged." >&2
+        return 1
+    fi
+    mv "$legacy_file" "$backup_file" || return 1
+    echo "Migrated legacy configuration backup: $backup_file"
+}
+
+prompt_init_value() {
+    local key="$1" label="$2" default="$3" answer
+    if init_value_has "$key"; then
+        return
+    fi
+    read -r -p "$label [$default]: " answer
+    init_value_set "$key" "${answer:-$default}"
+}
+
+# Numeric choices keep init usable in plain terminals, while accepting the
+# profile names keeps existing scripted input and documentation compatible.
+normalize_init_profile_choice() {
+    case "$(init_value_get PROFILE)" in
+        1) init_value_set PROFILE core ;;
+        2) init_value_set PROFILE dev ;;
+        3) init_value_set PROFILE ops ;;
+        4) prompt_init_value PROFILE_NAME 'Custom profile name' 'custom'; init_value_set PROFILE "$(init_value_get PROFILE_NAME)" ;;
+    esac
+}
+
+write_profile_from_init() {
+    local profile_name="$1" target_dir="$2" target_file temp_file key profile_version
+    [[ "$profile_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
+        echo "Invalid profile name: $profile_name" >&2
+        return 1
+    }
+    target_file="$target_dir/$profile_name.env"
+    mkdir -p "$target_dir"
+    profile_version="$(init_value_get PROFILE_VERSION)"
+    if [[ -z "$profile_version" && -f "$target_file" ]]; then
+        profile_version="$(awk -F= '$1 == "PROFILE_VERSION" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$target_file")"
+        profile_version="$(( ${profile_version:-0} + 1 ))"
+    fi
+    profile_version="${profile_version:-1}"
+    [[ "$profile_version" =~ ^[0-9]+$ ]] || { echo 'PROFILE_VERSION must be a positive integer.' >&2; return 1; }
+    temp_file="$(mktemp "$target_dir/.${profile_name}.XXXXXX")" || return 1
+    {
+        printf '# Generated by agent init. Edit values or rerun init to update.\n'
+        printf 'PROFILE_KIND=%s\n' "$(init_value_get PROFILE_KIND "$profile_name")"
+        printf 'PROFILE_VERSION=%s\n' "$profile_version"
+        [[ "$profile_name" == core ]] || printf 'PARENT_PROFILE=%s\n' "$(init_value_get PARENT_PROFILE core)"
+        for key in AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+            if ! init_value_has "$key" || [[ -z "$(init_value_get "$key")" ]]; then
+                continue
+            fi
+            printf '%s=%s\n' "$key" "$(init_value_get "$key")"
+        done
+    } > "$temp_file"
+    mv "$temp_file" "$target_file"
+    if [[ "$profile_name" != core && ! -f "${target_dir%/profiles}/dockerfiles/Dockerfile.$profile_name" && -f "$AGENT_HOME/profiles/templates/Dockerfile.profile" ]]; then
+        mkdir -p "${target_dir%/profiles}/dockerfiles"
+        cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "${target_dir%/profiles}/dockerfiles/Dockerfile.$profile_name"
+    fi
+    echo "Wrote profile: $target_file"
+}
+
+run_profile_init() {
+    local defaults_file="" assume_yes=0 profile_name target_dir confirmation legacy_migration=0
+    init_values_reset
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --defaults-file)
+                [[ $# -ge 2 ]] || { echo "Missing value for init --defaults-file" >&2; return 1; }
+                defaults_file="$2"; shift 2 ;;
+            --yes) assume_yes=1; shift ;;
+            --no-shortcuts) INIT_SKIP_SHORTCUTS=1; shift ;;
+            -h|--help)
+                cat <<'EOF'
+Usage: agent init [--defaults-file FILE] [--yes] [--no-shortcuts]
+
+Interactively creates a profile under AI_AGENT_HOME/profiles. A defaults file
+uses KEY=VALUE lines; supported init keys are PROFILE,
+PROFILE_KIND, PROFILE_VERSION, PARENT_PROFILE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
+RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
+EOF
+                return 0 ;;
+            *) echo "Unknown init option: $1" >&2; return 1 ;;
+        esac
+    done
+    if [[ -n "$defaults_file" ]]; then
+        read_init_defaults "$defaults_file" || return 1
+    elif [[ -f "$VERSIONS_ENV_FILE" ]]; then
+        legacy_migration=1
+        migrate_legacy_versions "$VERSIONS_ENV_FILE" || return 1
+    else
+        prompt_init_value PROFILE 'Profile (1 core, 2 dev, 3 ops, 4 custom; or a name)' '2'
+        normalize_init_profile_choice
+        prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
+        case "$(init_value_get AI_AGENT_RUNTIME)" in
+            1) init_value_set AI_AGENT_RUNTIME docker ;;
+            2) init_value_set AI_AGENT_RUNTIME podman ;;
+            3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
+        esac
+        profile_name="$(init_value_get PROFILE)"
+        init_value_set PROFILE_KIND "$(init_value_get PROFILE_KIND "$profile_name")"
+        if [[ "$profile_name" != core ]]; then
+            prompt_init_value PARENT_PROFILE 'Parent profile' 'core'
+        fi
+        prompt_init_value CODEX_VERSION 'Codex version (blank to skip)' ''
+        prompt_init_value CLAUDE_VERSION 'Claude Code version (blank to skip)' ''
+        prompt_init_value OPENCODE_VERSION 'OpenCode version (blank to skip)' ''
+        prompt_init_value RUBY_VERSION 'Ruby version (blank to skip)' ''
+        prompt_init_value NODE_VERSION 'Node version (blank to skip)' ''
+        prompt_init_value PYTHON_VERSION 'Python version (blank to skip)' ''
+        prompt_init_value TERRAFORM_VERSION 'Terraform version (blank to skip)' ''
+    fi
+    # Legacy migration supplies its profile and tool values without the normal
+    # questionnaire, but runtime selection should remain part of every
+    # interactive `agent init` flow.
+    if [[ -z "$defaults_file" ]] && ! init_value_has AI_AGENT_RUNTIME; then
+        prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
+        case "$(init_value_get AI_AGENT_RUNTIME)" in
+            1) init_value_set AI_AGENT_RUNTIME docker ;;
+            2) init_value_set AI_AGENT_RUNTIME podman ;;
+            3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
+        esac
+    fi
+    profile_name="$(init_value_get PROFILE dev)"
+    if init_value_has SCOPE && [[ "$(init_value_get SCOPE)" != global ]]; then
+        echo "Profiles are global; remove SCOPE from the defaults file." >&2
+        return 1
+    fi
+    init_value_set AI_AGENT_RUNTIME "$(init_value_get AI_AGENT_RUNTIME docker)"
+    case "$(init_value_get AI_AGENT_RUNTIME)" in
+        docker|podman|custom|rancher-desktop|colima|orbstack) ;;
+        *)
+            echo 'AI_AGENT_RUNTIME must be docker, podman, or custom.' >&2
+            return 1
+            ;;
+    esac
+    if [[ "$(init_value_get AI_AGENT_RUNTIME)" == custom && -z "$(init_value_get AI_AGENT_RUNTIME_COMMAND)" ]]; then
+        echo 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' >&2
+        return 1
+    fi
+    target_dir="$GLOBAL_PROFILES_DIR"
+    echo "Profile summary: $profile_name"
+    for key in PROFILE_KIND PROFILE_VERSION PARENT_PROFILE AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION RUBY_VERSION NODE_VERSION PYTHON_VERSION TERRAFORM_VERSION; do
+        init_value_has "$key" && [[ -n "$(init_value_get "$key")" ]] && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
+    done
+    if [[ "$assume_yes" != 1 ]]; then
+        read -r -p 'Write this profile? [y/N] ' confirmation
+        [[ "$confirmation" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo 'Profile creation cancelled.'; return 0; }
+    fi
+    write_profile_from_init "$profile_name" "$target_dir" || return 1
+    if (( legacy_migration )); then
+        backup_legacy_versions "$VERSIONS_ENV_FILE" || {
+            echo 'Profile was written but legacy versions.env could not be backed up; it remains in place.' >&2
+            return 1
+        }
+    fi
+}
+
+build_image() {
+    local key value profile_dockerfile
+    local -a build_args=()
+    local -a parent_build_args=()
+    local -a docker_build_args=("$@")
+
+    profile_dockerfile="$AGENT_HOME/dockerfiles/Dockerfile.${PROFILE}"
+    if [[ "$PROFILE" == core ]]; then
+        profile_dockerfile="$AGENT_HOME/Dockerfile.core"
+    elif [[ ! -f "$profile_dockerfile" ]]; then
+        mkdir -p "${profile_dockerfile%/*}"
+        cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "$profile_dockerfile"
+    fi
+
+    # The resolved file is already sorted and contains no executable shell
+    # syntax. Pass it only as Docker build arguments, never through eval/source.
+    while IFS=$'\t' read -r key value; do
+        [[ "$key" == "PROFILE_KIND" || "$key" == "PARENT_PROFILE" || "$key" == "AI_AGENT_IMAGE" || "$key" == "AI_AGENT_RUNTIME" || "$key" == "AI_AGENT_RUNTIME_COMMAND" ]] && continue
+        build_args+=(--build-arg "$key=$value")
+    done < "$PROFILE_RESOLVED_FILE"
+
+    if [[ -n "$PARENT_PROFILE" ]]; then
+        AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" build
+        parent_build_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE")
+    fi
+    run_docker build \
+        "${build_args[@]}" \
+        "${parent_build_args[@]}" \
+        --build-arg "PROFILE_NAME=$PROFILE" \
+        --build-arg "PROFILE_HASH=$PROFILE_HASH" \
+        --build-arg "PROJECT_VERSION=$AGENT_VERSION" \
+        "${docker_build_args[@]}" \
+        --tag "$IMAGE" \
+        -f "$profile_dockerfile" \
+        "$AGENT_HOME"
+}
+
+# Profiles are ordinary KEY=VALUE files.  A preset supplies defaults, then a
+# profile in AI_AGENT_HOME/profiles replaces individual keys.
+# Do not source these files: they are configuration, not
+# shell programs.
+# Profiles are selected explicitly with `agent run PROFILE`. `build` also
+# accepts one immediately after its command (`agent build dev`). Resolve the
+# profile before command parsing so the image and container identity are
+# profile scoped.
+PROFILE="${AI_AGENT_PROFILE:-core}"
+PROFILE_EXPLICIT=0
+RUN_PROFILE=0
+ORIGINAL_ARGS=("$@")
+if [[ $# -gt 0 && "$1" == run ]]; then
+    [[ $# -ge 2 && "$2" != -* ]] || {
+        echo "Usage: agent run PROFILE" >&2
+        exit 1
+    }
+    PROFILE="$2"
+    PROFILE_EXPLICIT=1
+    RUN_PROFILE=1
+    shift 2
+fi
+if [[ $# -gt 1 && "$1" == build && "$2" != -* ]]; then
+    PROFILE="$2"
+    PROFILE_EXPLICIT=1
+    shift 2
+    set -- build "$@"
+fi
+GLOBAL_PROFILES_DIR="$AGENT_HOME/profiles"
+PROFILE_PRESET_FILE="$GLOBAL_PROFILES_DIR/presets/$PROFILE.env"
+GLOBAL_PROFILE_FILE="$GLOBAL_PROFILES_DIR/$PROFILE.env"
+PROFILE_RESOLVED_FILE="$(mktemp "${TMPDIR:-/tmp}/agent-profile.XXXXXX")" || {
+    echo "Unable to create profile resolver state." >&2
+    exit 1
+}
+PROFILE_RAW_FILE="$PROFILE_RESOLVED_FILE"
+PROFILE_STACK="${AI_AGENT_PROFILE_STACK:-}"
+
+# shellcheck disable=SC2317 # invoked through the EXIT trap
+cleanup_profile_resolver() {
+    rm -f "$PROFILE_RAW_FILE" "$PROFILE_RESOLVED_FILE"
+}
+trap cleanup_profile_resolver EXIT
+
+list_configured_profiles() {
+    local candidate name
+    for candidate in "$GLOBAL_PROFILES_DIR"/*.env \
+        "$GLOBAL_PROFILES_DIR"/presets/*.env; do
+        [[ -f "$candidate" ]] || continue
+        name="${candidate##*/}"
+        name="${name%.env}"
+        printf '%s\n' "$name"
+    done | LC_ALL=C sort -u | awk 'BEGIN { separator = "" } { printf "%s%s", separator, $0; separator = ", " } END { print "" }'
+}
+
+choose_profile() {
+    local -a profiles=()
+    local candidate index=1 response
+
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] && profiles+=("$candidate")
+    done < <(for candidate in "$GLOBAL_PROFILES_DIR"/*.env \
+        "$GLOBAL_PROFILES_DIR"/presets/*.env; do
+        [[ -f "$candidate" ]] || continue
+        candidate="${candidate##*/}"
+        printf '%s\n' "${candidate%.env}"
+    done | LC_ALL=C sort -u)
+
+    if [[ ${#profiles[@]} -eq 0 ]]; then
+        echo "No profiles are configured. Run 'agent init' first." >&2
+        return 1
+    fi
+
+    echo "No agent container exists for this workspace. Choose a profile:" >&2
+    for candidate in "${profiles[@]}"; do
+        printf '  %d) %s\n' "$index" "$candidate" >&2
+        ((index++))
+    done
+
+    if [[ ! -t 0 || ! -t 3 ]]; then
+        echo "Run 'agent run PROFILE' to choose a profile in a non-interactive shell." >&2
+        return 1
+    fi
+
+    while true; do
+        if ! read -r -p 'Profile: ' response; then
+            echo >&2
+            return 1
+        fi
+        if [[ "$response" =~ ^[0-9]+$ ]] \
+            && (( 10#$response >= 1 && 10#$response <= ${#profiles[@]} )); then
+            printf '%s\n' "${profiles[10#$response-1]}"
+            return 0
+        fi
+        for candidate in "${profiles[@]}"; do
+            [[ "$response" == "$candidate" ]] && {
+                printf '%s\n' "$candidate"
+                return 0
+            }
+        done
+        echo "Enter a profile number or name." >&2
+    done
+}
+
+append_profile_file() {
+    local profile_file="$1" line key value
+    [[ -f "$profile_file" ]] || return 0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -n "$line" && "$line" != \#* ]] || continue
+        if [[ "$line" != *=* ]]; then
+            echo "Invalid profile entry in $profile_file: $line" >&2
+            return 1
+        fi
+        key="${line%%=*}"
+        value="${line#*=}"
+        if [[ ! "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || [[ "$value" == *$'\t'* ]]; then
+            echo "Invalid profile entry in $profile_file: $line" >&2
+            return 1
+        fi
+        printf '%s\t%s\n' "$key" "$value" >> "$PROFILE_RAW_FILE"
+    done < "$profile_file"
+}
+
+if [[ ! "$PROFILE" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    echo "Invalid profile name: $PROFILE" >&2
+    exit 1
+fi
+if [[ ":$PROFILE_STACK:" == *":$PROFILE:"* ]]; then
+    echo "Profile inheritance cycle: ${PROFILE_STACK:+$PROFILE_STACK -> }$PROFILE" >&2
+    exit 1
+fi
+if [[ "$PROFILE" != core && ! -f "$PROFILE_PRESET_FILE" && ! -f "$GLOBAL_PROFILE_FILE" ]]; then
+    configured_profiles="$(list_configured_profiles)"
+    echo "Unknown profile '$PROFILE'. Configured profiles: ${configured_profiles:-none}." >&2
+    exit 1
+fi
+append_profile_file "$PROFILE_PRESET_FILE" \
+    && append_profile_file "$GLOBAL_PROFILE_FILE" || exit 1
+
+# Keep only the last value for each key, then sort it so the hash is stable on
+# every supported host.  PROFILE is included to avoid collisions between names.
+PROFILE_RESOLVED_FILE="${PROFILE_RESOLVED_FILE}.resolved"
+awk -F '\t' '{ values[$1] = $2 } END { for (key in values) print key "\t" values[key] }' \
+    "$PROFILE_RAW_FILE" | LC_ALL=C sort > "$PROFILE_RESOLVED_FILE"
+PARENT_PROFILE="$(awk -F '\t' '$1 == "PARENT_PROFILE" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+PROFILE_VERSION="$(awk -F '\t' '$1 == "PROFILE_VERSION" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+PROFILE_VERSION="${PROFILE_VERSION:-1}"
+[[ "$PROFILE_VERSION" =~ ^[0-9]+$ ]] || { echo "PROFILE_VERSION must be a positive integer." >&2; exit 1; }
+if [[ "$PROFILE" == core && -n "$PARENT_PROFILE" ]]; then
+    echo "The core profile cannot have a parent profile." >&2
+    exit 1
+fi
+if [[ "$PROFILE" != core && -z "$PARENT_PROFILE" ]]; then
+    echo "Profile '$PROFILE' must declare PARENT_PROFILE. Select a parent with agent init or add PARENT_PROFILE=core." >&2
+    exit 1
+fi
+PARENT_HASH=""
+PARENT_VERSION=""
+if [[ -n "$PARENT_PROFILE" ]]; then
+    [[ "$PARENT_PROFILE" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
+        echo "Invalid parent profile name: $PARENT_PROFILE" >&2
+        exit 1
+    }
+    parent_description="$(AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" --print-profile 2>/dev/null)"
+    PARENT_HASH="$(awk -F= '$1 == "profile_hash" { print $2 }' <<< "$parent_description")"
+    PARENT_VERSION="$(awk -F= '$1 == "profile_version" { print $2 }' <<< "$parent_description")"
+    [[ -n "$PARENT_HASH" && -n "$PARENT_VERSION" ]] || {
+        echo "Unable to resolve parent profile '$PARENT_PROFILE' for '$PROFILE'." >&2
+        exit 1
+    }
+fi
+PROFILE_HASH="$({ printf 'PROFILE=%s\n' "$PROFILE"; sed 's/\t/=/' "$PROFILE_RESOLVED_FILE"; printf 'PARENT_HASH=%s\n' "$PARENT_HASH"; } \
+    | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi \
+    | cut -c1-12)"
+
+configured_image=""
+if [[ -z "${AI_AGENT_IMAGE:-}" ]]; then
+    configured_image="$(awk -F '\t' '$1 == "AI_AGENT_IMAGE" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+fi
+# A profile image is immutable from the launcher's point of view: changing a
+# selected tool/version changes PROFILE_HASH and therefore selects a new tag.
+# Keep AI_AGENT_IMAGE as the repository/tag prefix for compatibility with
+# existing callers, rather than treating it as the final generated image.
+IMAGE_REPOSITORY="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$AGENT_VERSION}}"
+IMAGE="${IMAGE_REPOSITORY}-${PROFILE}-v${PROFILE_VERSION}-${PROFILE_HASH}"
+PARENT_IMAGE="${IMAGE_REPOSITORY}-${PARENT_PROFILE}-v${PARENT_VERSION}-${PARENT_HASH}"
+
+configured_runtime=""
+if [[ -z "${AI_AGENT_RUNTIME:-}" ]]; then
+    configured_runtime="$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+fi
+CONTAINER_RUNTIME="${AI_AGENT_RUNTIME:-${configured_runtime:-docker}}"
+case "$CONTAINER_RUNTIME" in
+    docker|rancher-desktop|colima|orbstack) RUNTIME_COMMAND=docker ;;
+    podman) RUNTIME_COMMAND=podman ;;
+    custom)
+        RUNTIME_COMMAND="${AI_AGENT_RUNTIME_COMMAND:-$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME_COMMAND" { print $2 }' "$PROFILE_RESOLVED_FILE")}"
+        [[ -n "$RUNTIME_COMMAND" ]] || {
+            echo 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' >&2
+            exit 1
+        }
+        ;;
+    *)
+        echo "Invalid container runtime: $CONTAINER_RUNTIME. Choose docker, podman, or custom." >&2
+        exit 1
+        ;;
+esac
+
