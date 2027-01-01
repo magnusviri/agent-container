@@ -29,4 +29,4 @@ Use concise, imperative commit subjects that describe the change. Pull requests 
 
 ## Security & Configuration
 
-Treat profile files and environment variables as configuration, not executable shell code. Do not commit credentials, local agent state, or session data; consult `.gitignore` before adding files.
+Treat image files and environment variables as configuration, not executable shell code. Do not commit credentials, local agent state, or session data; consult `.gitignore` before adding files.

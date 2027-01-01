@@ -62,7 +62,7 @@ Behavior:
         the repository bin directory
 
       and appends that directory to the user PATH. It also adds `agent cd`
-      integration to the current user's PowerShell profile. Run it again to
+      integration to the current user's PowerShell configuration. Run it again to
       refresh the PATH entry and shell integration.
 
   agent tunnel
@@ -165,7 +165,7 @@ Options:
         agent --limit-egress-to-host-port 3000,8080 dev
 
   --credentials DIR
-      Share credentials from a home-style profile directory, read-write.
+      Share credentials from a home-style credential directory, read-write.
 
       Supported directories are mounted when present:
         DIR/.ssh       -> /home/agent/.ssh
@@ -429,8 +429,8 @@ function Get-MatchingContainer {
     $dockerArguments += @(
         '--filter', 'label=agent-container=true',
         '--filter', "label=agent-workspace=$script:WorkspaceId",
-        '--filter', "label=agent-profile=$($script:Profile.Name)",
-        '--filter', "label=agent-profile-hash=$($script:Profile.Hash)",
+        '--filter', "label=agent-image=$($script:ImageConfig.Name)",
+        '--filter', "label=agent-image-hash=$($script:ImageConfig.Hash)",
         '--format', '{{.ID}}'
     )
     Write-CommandLog $dockerArguments
@@ -708,53 +708,53 @@ try {
     $script:VerboseLogging = $env:AI_AGENT_VERBOSE -eq '1'
     $script:SshHostPort = $env:AI_AGENT_SSH_PORT
     $script:Workspace = (Get-Item -LiteralPath (Get-Location).Path).FullName
-    $requestedProfile = if ($env:AI_AGENT_PROFILE) { $env:AI_AGENT_PROFILE } else { 'core' }
+    $requestedImage = if ($env:AI_AGENT_IMAGE_NAME) { $env:AI_AGENT_IMAGE_NAME } else { 'core' }
     $legacyCommands = @('init', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
     if ($Arguments.Count -and $Arguments[0] -match '^-') {
-        # Options precede the profile in the documented form (`agent -p 3000 dev`).
-        # Skip option values while looking for that positional profile.
-        $profileIndex = -1
+        # Options precede the image in the documented form (`agent -p 3000 dev`).
+        # Skip option values while looking for that positional image.
+        $imageIndex = -1
         for ($scan = 0; $scan -lt $Arguments.Count;) {
             $candidate = $Arguments[$scan]
             if ($candidate -in @('-p', '--port', '--ssh-port', '--forward-port', '--limit-egress-to-host-port', '--credentials', '--credentials-ro', '--docker-arg')) {
                 $scan += 2
-            } elseif ($candidate -in @('-v', '--verbose', '-h', '--help', '--version', '--print-profile')) {
+            } elseif ($candidate -in @('-v', '--verbose', '-h', '--help', '--version', '--print-image')) {
                 $scan++
             } elseif ($candidate -eq '--' -or $candidate -in $legacyCommands) {
                 break
             } elseif ($candidate -match '^-') {
                 $scan++
             } else {
-                $profileIndex = $scan
+                $imageIndex = $scan
                 break
             }
         }
-        if ($profileIndex -ge 0) {
-            $requestedProfile = $Arguments[$profileIndex]
+        if ($imageIndex -ge 0) {
+            $requestedImage = $Arguments[$imageIndex]
             $remainingArguments = [System.Collections.Generic.List[string]]::new()
             for ($index = 0; $index -lt $Arguments.Count; $index++) {
-                if ($index -ne $profileIndex) { $remainingArguments.Add($Arguments[$index]) }
+                if ($index -ne $imageIndex) { $remainingArguments.Add($Arguments[$index]) }
             }
             $Arguments = $remainingArguments.ToArray()
         }
     }
     if ($Arguments.Count -and $Arguments[0] -notmatch '^-' -and $Arguments[0] -notin $legacyCommands) {
-        $requestedProfile = $Arguments[0]
+        $requestedImage = $Arguments[0]
         $Arguments = @($Arguments | Select-Object -Skip 1)
     } elseif ($Arguments.Count -gt 1 -and $Arguments[0] -eq 'build' -and $Arguments[1] -notmatch '^-') {
-        $requestedProfile = $Arguments[1]
+        $requestedImage = $Arguments[1]
         $Arguments = @('build') + @($Arguments | Select-Object -Skip 2)
     }
-    $script:Profile = Resolve-AgentProfile -Profile $requestedProfile -AgentHome $script:AgentHome
-    $profileImage = $script:Profile.Settings['AI_AGENT_IMAGE']
-    $profileRuntime = $script:Profile.Settings['AI_AGENT_RUNTIME']
-    $profileRuntimeCommand = $script:Profile.Settings['AI_AGENT_RUNTIME_COMMAND']
-    $script:RuntimeName = if ($env:AI_AGENT_RUNTIME) { $env:AI_AGENT_RUNTIME } elseif ($profileRuntime) { $profileRuntime } else { 'docker' }
+    $script:ImageConfig = Resolve-AgentImage -ImageConfig $requestedImage -AgentHome $script:AgentHome
+    $imageImage = $script:ImageConfig.Settings['AI_AGENT_IMAGE']
+    $imageRuntime = $script:ImageConfig.Settings['AI_AGENT_RUNTIME']
+    $imageRuntimeCommand = $script:ImageConfig.Settings['AI_AGENT_RUNTIME_COMMAND']
+    $script:RuntimeName = if ($env:AI_AGENT_RUNTIME) { $env:AI_AGENT_RUNTIME } elseif ($imageRuntime) { $imageRuntime } else { 'docker' }
     switch ($script:RuntimeName) {
         'docker' { $script:RuntimeCommand = 'docker' }
         'podman' { $script:RuntimeCommand = 'podman' }
         'custom' {
-            $script:RuntimeCommand = if ($env:AI_AGENT_RUNTIME_COMMAND) { $env:AI_AGENT_RUNTIME_COMMAND } else { $profileRuntimeCommand }
+            $script:RuntimeCommand = if ($env:AI_AGENT_RUNTIME_COMMAND) { $env:AI_AGENT_RUNTIME_COMMAND } else { $imageRuntimeCommand }
             if (-not $script:RuntimeCommand) { throw 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' }
         }
         'rancher-desktop' { $script:RuntimeCommand = 'docker' }
@@ -767,9 +767,9 @@ try {
     function docker {
         & $script:RuntimeExecutable @args
     }
-    $script:ImageRepository = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } elseif ($profileImage) { $profileImage } else { "agent-container:$($script:AgentVersion)" }
-    $script:Image = "$($script:ImageRepository)-$($script:Profile.Name)-v$($script:Profile.Version)-$($script:Profile.Hash)"
-    $script:ParentImage = if ($script:Profile.ParentName) { "$($script:ImageRepository)-$($script:Profile.ParentName)-v$($script:Profile.ParentVersion)-$($script:Profile.ParentHash)" } else { $null }
+    $script:ImageRepository = if ($env:AI_AGENT_IMAGE) { $env:AI_AGENT_IMAGE } elseif ($imageImage) { $imageImage } else { "agent-container:$($script:AgentVersion)" }
+    $script:Image = "$($script:ImageRepository)-$($script:ImageConfig.Name)-v$($script:ImageConfig.Version)-$($script:ImageConfig.Hash)"
+    $script:ParentImage = if ($script:ImageConfig.ParentName) { "$($script:ImageRepository)-$($script:ImageConfig.ParentName)-v$($script:ImageConfig.ParentVersion)-$($script:ImageConfig.ParentHash)" } else { $null }
     $script:LatestImage = $null
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     $hashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($script:Workspace))
@@ -782,7 +782,7 @@ try {
     if ($workspaceName.Length -gt 50) { $workspaceName = $workspaceName.Substring(0, 50).TrimEnd('-') }
     if (-not $workspaceName) { $workspaceName = 'workspace' }
     $ContainerHostname = "$workspaceName-$($script:WorkspaceId)"
-    $ContainerName = "agent-$ContainerHostname-$($script:Profile.Name)-$($script:Profile.Hash)"
+    $ContainerName = "agent-$ContainerHostname-$($script:ImageConfig.Name)-$($script:ImageConfig.Hash)"
     $script:SessionsDir = Join-Path $script:AgentHome 'sessions'
 
     $ExtraPorts = [System.Collections.Generic.List[string]]::new()
@@ -794,7 +794,7 @@ try {
     $CredentialsReadOnly = $false
     $CredentialsRequested = $false
     $LimitEgressToHostPorts = $null
-    $PrintProfile = $false
+    $PrintImage = $false
 
     for ($index = 0; $index -lt $Arguments.Count; $index++) {
         $argument = $Arguments[$index]
@@ -841,7 +841,7 @@ try {
                 if (++$index -ge $Arguments.Count) { throw 'Missing value for --docker-arg' }
                 $DockerRunArguments.Add($Arguments[$index]); continue
             }
-            '^--print-profile$' { $PrintProfile = $true; continue }
+            '^--print-image$' { $PrintImage = $true; continue }
             '^--version$' { Write-Output "agent $($script:ProjectVersion)"; exit 0 }
             '^(-h|--help)$' { Show-Usage; exit 0 }
             '^--$' {
@@ -868,17 +868,17 @@ try {
         }
     }
 
-    if ($PrintProfile) {
-        Write-Output "profile=$($script:Profile.Name)"
-        Write-Output "profile_hash=$($script:Profile.Hash)"
-        Write-Output "profile_version=$($script:Profile.Version)"
+    if ($PrintImage) {
+        Write-Output "image=$($script:ImageConfig.Name)"
+        Write-Output "image_hash=$($script:ImageConfig.Hash)"
+        Write-Output "image_version=$($script:ImageConfig.Version)"
         Write-Output "agent_version=$($script:AgentVersion)"
-        if ($script:Profile.ParentName) {
-            Write-Output "parent_profile=$($script:Profile.ParentName)"
-            Write-Output "parent_hash=$($script:Profile.ParentHash)"
+        if ($script:ImageConfig.ParentName) {
+            Write-Output "parent_image=$($script:ImageConfig.ParentName)"
+            Write-Output "parent_hash=$($script:ImageConfig.ParentHash)"
         }
-        foreach ($key in $script:Profile.Settings.Keys | Sort-Object) {
-            Write-Output "$key=$($script:Profile.Settings[$key])"
+        foreach ($key in $script:ImageConfig.Settings.Keys | Sort-Object) {
+            Write-Output "$key=$($script:ImageConfig.Settings[$key])"
         }
         exit 0
     }
@@ -893,7 +893,7 @@ try {
         }
 
         $initArguments = if ($Command.Count -gt 1) { $Command.GetRange(1, $Command.Count - 1).ToArray() } else { @() }
-        Invoke-ProfileInit -InitArguments $initArguments -AgentHome $script:AgentHome
+        Invoke-ImageInit -InitArguments $initArguments -AgentHome $script:AgentHome
         if ($script:InitSkipShortcuts) { exit 0 }
 
         $binDirectory = $PSScriptRoot.TrimEnd('\')
@@ -911,20 +911,20 @@ try {
             Write-Output "Added $binDirectory to the user PATH."
         }
 
-        $profilePath = $PROFILE.CurrentUserAllHosts
-        $profileDirectory = Split-Path -Parent $profilePath
-        $profileMarker = '# agent-container PowerShell integration'
-        $profileContent = if (Test-Path -LiteralPath $profilePath -PathType Leaf) {
-            Get-Content -LiteralPath $profilePath -Raw
+        $imagePath = $PROFILE.CurrentUserAllHosts
+        $imageDirectory = Split-Path -Parent $imagePath
+        $imageMarker = '# agent-container PowerShell integration'
+        $imageContent = if (Test-Path -LiteralPath $imagePath -PathType Leaf) {
+            Get-Content -LiteralPath $imagePath -Raw
         } else {
             ''
         }
-        if ($profileContent -like "*$profileMarker*") {
-            Write-Output "PowerShell integration already present in $profilePath."
+        if ($imageContent -like "*$imageMarker*") {
+            Write-Output "PowerShell integration already present in $imagePath."
         } else {
-            $null = New-Item -ItemType Directory -Force -Path $profileDirectory
+            $null = New-Item -ItemType Directory -Force -Path $imageDirectory
             $escapedAgentCommand = $agentCmdShortcut.Replace("'", "''")
-            $profileIntegration = @"
+            $imageIntegration = @"
 
 # agent-container PowerShell integration
 # An external command cannot change this session's location, so handle
@@ -949,8 +949,8 @@ function agent {
     & '$escapedAgentCommand' @AgentArguments
 }
 "@
-            Add-Content -LiteralPath $profilePath -Value $profileIntegration -Encoding UTF8
-            Write-Output "Added PowerShell integration to $profilePath."
+            Add-Content -LiteralPath $imagePath -Value $imageIntegration -Encoding UTF8
+            Write-Output "Added PowerShell integration to $imagePath."
         }
 
         Write-Output ''
@@ -1115,7 +1115,7 @@ function agent {
     $CredentialMountArguments = [System.Collections.Generic.List[string]]::new()
     if ($CredentialsRequested) {
         if (-not (Test-Path -LiteralPath $CredentialsDirectory -PathType Container)) {
-            throw "Credential profile is not a directory: $CredentialsDirectory"
+            throw "Credential directory is not a directory: $CredentialsDirectory"
         }
         $CredentialsDirectory = (Get-Item -LiteralPath $CredentialsDirectory).FullName
         $credentialPaths = @(
@@ -1133,7 +1133,7 @@ function agent {
             }
         }
         if (-not $CredentialMountArguments.Count) {
-            throw "Credential profile contains no supported credential directories:`n  $CredentialsDirectory`nExpected .ssh and/or .config/gh."
+            throw "Credential directory contains no supported credential directories:`n  $CredentialsDirectory`nExpected .ssh and/or .config/gh."
         }
     }
 
@@ -1238,8 +1238,8 @@ function agent {
         '--label', 'agent-container=true',
         '--label', "agent-workspace=$($script:WorkspaceId)",
         '--label', "agent-workspace-path=$($script:Workspace)",
-        '--label', "agent-profile=$($script:Profile.Name)",
-        '--label', "agent-profile-hash=$($script:Profile.Hash)",
+        '--label', "agent-image=$($script:ImageConfig.Name)",
+        '--label', "agent-image-hash=$($script:ImageConfig.Hash)",
         '--add-host', 'host.docker.internal:host-gateway',
         '--workdir', '/workspace',
         # Claude Code refuses --dangerously-skip-permissions as root unless it

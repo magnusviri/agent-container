@@ -2,7 +2,7 @@
 #
 # The core layer intentionally contains only the common launcher/runtime
 # essentials. Language runtimes, coding agents, and operations tools live in
-# generated profile layers (images/templates/Dockerfile.profile).
+# generated image layers (dockerfiles/Dockerfile.image).
 ARG DEBIAN_VERSION=bookworm-slim
 FROM debian:${DEBIAN_VERSION}
 
@@ -51,16 +51,16 @@ COPY agent-entrypoint /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/agent-entrypoint
 
 ARG PROJECT_VERSION=dev
-ARG PROFILE_VERSION=1
-COPY create-image /tmp/agent-profile/create-image
-ARG PROFILE_CONTENT=
-RUN printf '%s\n' "$PROFILE_CONTENT" > /tmp/agent-profile/profile.env \
-    && /bin/bash /tmp/agent-profile/create-image /tmp/agent-profile/profile.env \
-    && rm -rf /tmp/agent-profile
+ARG IMAGE_VERSION=1
+COPY image-contents /tmp/agent-image/image-contents
+ARG IMAGE_CONTENT=
+RUN printf '%s\n' "$IMAGE_CONTENT" > /tmp/agent-image/image.env \
+    && /bin/bash /tmp/agent-image/image-contents /tmp/agent-image/image.env \
+    && rm -rf /tmp/agent-image
 LABEL org.opencontainers.image.title="agent-container-core" \
     org.opencontainers.image.version="${PROJECT_VERSION}" \
-    org.opencontainers.image.profile="core" \
-    org.opencontainers.image.profile-version="${PROFILE_VERSION}"
+    org.opencontainers.image.image="core" \
+    org.opencontainers.image.image-version="${IMAGE_VERSION}"
 
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint"]
 CMD ["bash"]

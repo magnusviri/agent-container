@@ -82,10 +82,10 @@ function Invoke-Migration01To02 {
     }
     $legacyFile = Join-Path $AgentHome 'versions.env'
     if (Test-Path -LiteralPath $legacyFile -PathType Leaf) {
-        $profileDirectory = Join-Path $AgentHome 'images'
-        $profile = Join-Path $profileDirectory 'dev.env'
+        $imageDirectory = Join-Path $AgentHome 'images'
+        $image = Join-Path $imageDirectory 'dev.env'
         $backup = "$legacyFile.0.1.x.bak"
-        if ((Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $backup)) {
+        if ((Test-Path -LiteralPath $image) -or (Test-Path -LiteralPath $backup)) {
             [Console]::Error.WriteLine("Skipped ${legacyFile}: image or backup already exists; resolve manually.")
             $conflicts = $true
         } else {
@@ -102,16 +102,16 @@ function Invoke-Migration01To02 {
                 [Console]::Error.WriteLine("Malformed legacy configuration: $legacyFile")
                 $conflicts = $true
             } else {
-                New-Item -ItemType Directory -Force -Path $profileDirectory | Out-Null
-                $contents = @('# Migrated from versions.env; review the backup for unsupported settings.', 'PROFILE_KIND=dev', 'PROFILE_VERSION=1', 'PARENT_PROFILE=core')
+                New-Item -ItemType Directory -Force -Path $imageDirectory | Out-Null
+                $contents = @('# Migrated from versions.env; review the backup for unsupported settings.', 'IMAGE_KIND=dev', 'IMAGE_VERSION=1', 'PARENT_IMAGE=core')
                 foreach ($key in $values.Keys) { if ($values[$key]) { $contents += "$key=$($values[$key])" } }
-                $stream = [System.IO.File]::Open($profile, [System.IO.FileMode]::CreateNew)
+                $stream = [System.IO.File]::Open($image, [System.IO.FileMode]::CreateNew)
                 try {
                     $writer = [System.IO.StreamWriter]::new($stream, [System.Text.Encoding]::ASCII)
                     try { foreach ($line in $contents) { $writer.WriteLine($line) } } finally { $writer.Dispose() }
                 } finally { $stream.Dispose() }
                 Move-Item -LiteralPath $legacyFile -Destination $backup -ErrorAction Stop
-                Write-Output "Migrated configuration to $profile; review unsupported settings in $backup."
+                Write-Output "Migrated configuration to $image; review unsupported settings in $backup."
                 Write-Output 'Select the dev image and rebuild the image; existing 0.1.x containers are not reused.'
             }
         }

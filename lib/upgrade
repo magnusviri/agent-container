@@ -4,7 +4,7 @@ set -euo pipefail
 # Each migration owns its detection and changes. Add future migration names to
 # this ordered list; detection is repeated after each preceding migration.
 agent_home="${AI_AGENT_HOME:-$HOME/.agent-container}"
-migrations=(migration_profiles_to_images migration_0_1_to_0_2)
+migrations=(migration_legacy_to_images migration_0_1_to_0_2)
 check=0
 for option in "$@"; do
     case "$option" in
@@ -70,11 +70,11 @@ migration_0_1_to_0_2_merge() {
     return 1
 }
 
-migration_profiles_to_images_needed() {
+migration_legacy_to_images_needed() {
     [[ -e "$agent_home/profiles" || -L "$agent_home/profiles" ]]
 }
 
-migration_profiles_to_images_apply() {
+migration_legacy_to_images_apply() {
     if ! migration_0_1_to_0_2_merge "$agent_home/profiles" "$agent_home/images"; then
         echo "Resolve the skipped items manually and run upgrade again." >&2
         return 1
@@ -84,7 +84,7 @@ migration_profiles_to_images_apply() {
 
 migration_0_1_to_0_2_apply() {
     local volumes_dir="$agent_home/volumes" conflicts=0
-    local name source_path destination_path legacy_file profile backup temp_profile valid line key value
+    local name source_path destination_path legacy_file image backup temp_image valid line key value
     for name in .codex .claude .config .local; do
         source_path="$agent_home/$name"
         destination_path="$volumes_dir/$name"
@@ -100,15 +100,15 @@ migration_0_1_to_0_2_apply() {
     # Migrate supported 0.1.x settings without executing the configuration file.
     legacy_file="$agent_home/versions.env"
     if [[ -f "$legacy_file" ]]; then
-        profile="$agent_home/images/dev.env"
+        image="$agent_home/images/dev.env"
         backup="$legacy_file.0.1.x.bak"
-        if [[ -e "$profile" || -L "$profile" || -e "$backup" || -L "$backup" ]]; then
+        if [[ -e "$image" || -L "$image" || -e "$backup" || -L "$backup" ]]; then
             printf 'Skipped %s: image or backup already exists; resolve manually.\n' "$legacy_file" >&2
             conflicts=1
         else
             mkdir -p "$agent_home/images"
-            temp_profile="$(mktemp "$agent_home/images/.dev.XXXXXX")"
-            printf '# Migrated from versions.env; review the backup for unsupported settings.\nPROFILE_KIND=dev\nPROFILE_VERSION=1\nPARENT_PROFILE=core\n' > "$temp_profile"
+            temp_image="$(mktemp "$agent_home/images/.dev.XXXXXX")"
+            printf '# Migrated from versions.env; review the backup for unsupported settings.\nIMAGE_KIND=dev\nIMAGE_VERSION=1\nPARENT_IMAGE=core\n' > "$temp_image"
             valid=1
             while IFS= read -r line || [[ -n "$line" ]]; do
                 line="${line%$'\r'}"
@@ -121,26 +121,26 @@ migration_0_1_to_0_2_apply() {
                     AI_AGENT_IMAGE|CODEX_VERSION|OPENCODE_VERSION|RUBY_VERSION|NODE_VERSION|PYTHON_VERSION|TERRAFORM_VERSION) ;;
                     *) continue ;;
                 esac
-                [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value" >> "$temp_profile"
+                [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value" >> "$temp_image"
             done < "$legacy_file"
             if ((valid)); then
-                mv -n "$temp_profile" "$profile"
-                if [[ -e "$temp_profile" ]]; then
-                    rm -f "$temp_profile"
-                    echo "Image already exists: $profile" >&2
+                mv -n "$temp_image" "$image"
+                if [[ -e "$temp_image" ]]; then
+                    rm -f "$temp_image"
+                    echo "Image already exists: $image" >&2
                     conflicts=1
                 else
                     mv -n "$legacy_file" "$backup"
                     if [[ -e "$legacy_file" ]]; then
-                        echo "Could not back up $legacy_file; review $profile and retry." >&2
+                        echo "Could not back up $legacy_file; review $image and retry." >&2
                         conflicts=1
                     else
-                        printf 'Migrated configuration to %s; review unsupported settings in %s.\n' "$profile" "$backup"
+                        printf 'Migrated configuration to %s; review unsupported settings in %s.\n' "$image" "$backup"
                         echo 'Select the dev image and rebuild the image; existing 0.1.x containers are not reused.'
                     fi
                 fi
             else
-                rm -f "$temp_profile"
+                rm -f "$temp_image"
                 echo "Malformed legacy configuration: $legacy_file" >&2
                 conflicts=1
             fi

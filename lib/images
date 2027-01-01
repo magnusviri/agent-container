@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Variables marked unused are part of the interface with the sourcing launcher.
 # shellcheck disable=SC2034,SC2153
-# Profile management functions and launcher profile resolution. Sourced by agent.
+# Image management functions and launcher image resolution. Sourced by agent.
 
-# Keep the profile settings in one place for init output and file generation.
+# Keep the image settings in one place for init output and file generation.
 # Mirror these lists in images.ps1.
-PROFILE_VALUE_KEYS=(
+IMAGE_VALUE_KEYS=(
     AI_AGENT_IMAGE CODEX_VERSION CLAUDE_VERSION OPENCODE_VERSION
     GEMINI_CLI_VERSION COPILOT_CLI_VERSION RUBY_VERSION NODE_VERSION
     PYTHON_VERSION RUST_VERSION GO_VERSION TERRAFORM_VERSION
 )
-PROFILE_INIT_KEYS=(AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND "${PROFILE_VALUE_KEYS[@]}")
-PROFILE_SUMMARY_KEYS=(PROFILE_KIND PROFILE_VERSION PARENT_PROFILE "${PROFILE_INIT_KEYS[@]}")
-# These settings are also exposed as environment variables in Dockerfile.profile.
-PROFILE_BUILD_ENV_KEYS=(
+IMAGE_INIT_KEYS=(AI_AGENT_RUNTIME AI_AGENT_RUNTIME_COMMAND "${IMAGE_VALUE_KEYS[@]}")
+IMAGE_SUMMARY_KEYS=(IMAGE_KIND IMAGE_VERSION PARENT_IMAGE "${IMAGE_INIT_KEYS[@]}")
+# These settings are also exposed as environment variables in Dockerfile.image.
+IMAGE_BUILD_ENV_KEYS=(
     PYTHON_VERSION RUBY_VERSION NODE_VERSION RUST_VERSION GO_VERSION
     TERRAFORM_VERSION CODEX_VERSION OPENCODE_VERSION
 )
@@ -59,7 +59,7 @@ init_value_get() {
 }
 
 # Read a deliberately small defaults format used by `agent init`.  It is the
-# same KEY=VALUE grammar as images, with PROFILE as an init-only key.  Keeping it data-only makes this safe to use in unattended setup.
+# same KEY=VALUE grammar as images, with IMAGE_CONFIG as an init-only key.  Keeping it data-only makes this safe to use in unattended setup.
 read_init_defaults() {
     local defaults_file="$1" line key value
     [[ -r "$defaults_file" ]] || {
@@ -80,7 +80,7 @@ read_init_defaults() {
     done < "$defaults_file"
 }
 
-# Convert the 0.1.x flat configuration into the small set of profile inputs
+# Convert the 0.1.x flat configuration into the small set of image inputs
 # understood by init.  Keep this mapping here (and mirrored in agent.ps1) so a
 # migration never has to execute a legacy file as shell code.
 migrate_legacy_versions() {
@@ -92,8 +92,8 @@ migrate_legacy_versions() {
         return 1
     }
     init_values_reset
-    init_value_set PROFILE dev
-    init_value_set PROFILE_KIND dev
+    init_value_set IMAGE_CONFIG dev
+    init_value_set IMAGE_KIND dev
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'\r'}"
         [[ -n "$line" && "$line" != \#* ]] || continue
@@ -110,12 +110,12 @@ migrate_legacy_versions() {
             *) continue ;;
         esac
         # An empty legacy value deliberately means omitted.  It is retained in
-        # INIT_VALUES for the preview but not written as a profile setting.
+        # INIT_VALUES for the preview but not written as a image setting.
         init_value_set "$mapped_key" "$value"
     done < "$legacy_file"
 
     echo "Legacy versions.env migration preview: dev (global)"
-    for key in "${PROFILE_VALUE_KEYS[@]}"; do
+    for key in "${IMAGE_VALUE_KEYS[@]}"; do
         init_value_has "$key" && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
     done
     return 0
@@ -142,38 +142,38 @@ prompt_init_value() {
 }
 
 # Numeric choices keep init usable in plain terminals, while accepting the
-# profile names keeps existing scripted input and documentation compatible.
-normalize_init_profile_choice() {
-    case "$(init_value_get PROFILE)" in
-        1) init_value_set PROFILE core ;;
-        2) init_value_set PROFILE dev ;;
-        3) init_value_set PROFILE ops ;;
-        4) prompt_init_value PROFILE_NAME 'Custom image name' 'custom'; init_value_set PROFILE "$(init_value_get PROFILE_NAME)" ;;
+# image names keeps existing scripted input and documentation compatible.
+normalize_init_image_choice() {
+    case "$(init_value_get IMAGE_CONFIG)" in
+        1) init_value_set IMAGE_CONFIG core ;;
+        2) init_value_set IMAGE_CONFIG dev ;;
+        3) init_value_set IMAGE_CONFIG ops ;;
+        4) prompt_init_value IMAGE_NAME 'Custom image name' 'custom'; init_value_set IMAGE_CONFIG "$(init_value_get IMAGE_NAME)" ;;
     esac
 }
 
-write_profile_from_init() {
-    local profile_name="$1" target_dir="$2" target_file temp_file key profile_version
-    [[ "$profile_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
-        echo "Invalid image name: $profile_name" >&2
+write_image_from_init() {
+    local image_name="$1" target_dir="$2" target_file temp_file key image_version
+    [[ "$image_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
+        echo "Invalid image name: $image_name" >&2
         return 1
     }
-    target_file="$target_dir/$profile_name.env"
+    target_file="$target_dir/$image_name.env"
     mkdir -p "$target_dir"
-    profile_version="$(init_value_get PROFILE_VERSION)"
-    if [[ -z "$profile_version" && -f "$target_file" ]]; then
-        profile_version="$(awk -F= '$1 == "PROFILE_VERSION" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$target_file")"
-        profile_version="$(( ${profile_version:-0} + 1 ))"
+    image_version="$(init_value_get IMAGE_VERSION)"
+    if [[ -z "$image_version" && -f "$target_file" ]]; then
+        image_version="$(awk -F= '$1 == "IMAGE_VERSION" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$target_file")"
+        image_version="$(( ${image_version:-0} + 1 ))"
     fi
-    profile_version="${profile_version:-1}"
-    [[ "$profile_version" =~ ^[0-9]+$ ]] || { echo 'PROFILE_VERSION must be a positive integer.' >&2; return 1; }
-    temp_file="$(mktemp "$target_dir/.${profile_name}.XXXXXX")" || return 1
+    image_version="${image_version:-1}"
+    [[ "$image_version" =~ ^[0-9]+$ ]] || { echo 'IMAGE_VERSION must be a positive integer.' >&2; return 1; }
+    temp_file="$(mktemp "$target_dir/.${image_name}.XXXXXX")" || return 1
     {
         printf '# Generated by agent init. Edit values or rerun init to update.\n'
-        printf 'PROFILE_KIND=%s\n' "$(init_value_get PROFILE_KIND "$profile_name")"
-        printf 'PROFILE_VERSION=%s\n' "$profile_version"
-        [[ "$profile_name" == core ]] || printf 'PARENT_PROFILE=%s\n' "$(init_value_get PARENT_PROFILE core)"
-        for key in "${PROFILE_INIT_KEYS[@]}"; do
+        printf 'IMAGE_KIND=%s\n' "$(init_value_get IMAGE_KIND "$image_name")"
+        printf 'IMAGE_VERSION=%s\n' "$image_version"
+        [[ "$image_name" == core ]] || printf 'PARENT_IMAGE=%s\n' "$(init_value_get PARENT_IMAGE core)"
+        for key in "${IMAGE_INIT_KEYS[@]}"; do
             if ! init_value_has "$key" || [[ -z "$(init_value_get "$key")" ]]; then
                 continue
             fi
@@ -184,8 +184,8 @@ write_profile_from_init() {
     echo "Wrote image configuration: $target_file"
 }
 
-run_profile_init() {
-    local defaults_file="" assume_yes=0 profile_name target_dir confirmation legacy_migration=0
+run_image_init() {
+    local defaults_file="" assume_yes=0 image_name target_dir confirmation legacy_migration=0
     init_values_reset
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -199,8 +199,8 @@ run_profile_init() {
 Usage: agent init [--defaults-file FILE] [--yes] [--no-shortcuts]
 
 Interactively creates an image configuration under AI_AGENT_HOME/images. A defaults file
-uses KEY=VALUE lines; supported init keys are PROFILE,
-PROFILE_KIND, PROFILE_VERSION, PARENT_PROFILE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
+uses KEY=VALUE lines; supported init keys are IMAGE_CONFIG,
+IMAGE_KIND, IMAGE_VERSION, PARENT_IMAGE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
 RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
 EOF
                 return 0 ;;
@@ -218,18 +218,18 @@ EOF
         legacy_migration=1
         migrate_legacy_versions "$VERSIONS_ENV_FILE" || return 1
     else
-        prompt_init_value PROFILE 'Image (1 core, 2 dev, 3 ops, 4 custom; or a name)' '2'
-        normalize_init_profile_choice
+        prompt_init_value IMAGE_CONFIG 'Image (1 core, 2 dev, 3 ops, 4 custom; or a name)' '2'
+        normalize_init_image_choice
         prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
         case "$(init_value_get AI_AGENT_RUNTIME)" in
             1) init_value_set AI_AGENT_RUNTIME docker ;;
             2) init_value_set AI_AGENT_RUNTIME podman ;;
             3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
         esac
-        profile_name="$(init_value_get PROFILE)"
-        init_value_set PROFILE_KIND "$(init_value_get PROFILE_KIND "$profile_name")"
-        if [[ "$profile_name" != core ]]; then
-            prompt_init_value PARENT_PROFILE 'Parent image' 'core'
+        image_name="$(init_value_get IMAGE_CONFIG)"
+        init_value_set IMAGE_KIND "$(init_value_get IMAGE_KIND "$image_name")"
+        if [[ "$image_name" != core ]]; then
+            prompt_init_value PARENT_IMAGE 'Parent image' 'core'
         fi
         prompt_init_value CODEX_VERSION 'Codex version or latest (blank to skip)' ''
         prompt_init_value CLAUDE_VERSION 'Claude Code version or latest (blank to skip)' ''
@@ -239,7 +239,7 @@ EOF
         prompt_init_value PYTHON_VERSION 'Python version or latest (blank to skip)' ''
         prompt_init_value TERRAFORM_VERSION 'Terraform version or latest (blank to skip)' ''
     fi
-    # Legacy migration supplies its profile and tool values without the normal
+    # Legacy migration supplies its image and tool values without the normal
     # questionnaire, but runtime selection should remain part of every
     # interactive `agent init` flow.
     if [[ -z "$defaults_file" ]] && ! init_value_has AI_AGENT_RUNTIME; then
@@ -250,7 +250,7 @@ EOF
             3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
         esac
     fi
-    profile_name="$(init_value_get PROFILE dev)"
+    image_name="$(init_value_get IMAGE_CONFIG dev)"
     if init_value_has SCOPE && [[ "$(init_value_get SCOPE)" != global ]]; then
         echo "Images are global; remove SCOPE from the defaults file." >&2
         return 1
@@ -268,15 +268,15 @@ EOF
         return 1
     fi
     target_dir="$GLOBAL_IMAGES_DIR"
-    echo "Image summary: $profile_name"
-    for key in "${PROFILE_SUMMARY_KEYS[@]}"; do
+    echo "Image summary: $image_name"
+    for key in "${IMAGE_SUMMARY_KEYS[@]}"; do
         init_value_has "$key" && [[ -n "$(init_value_get "$key")" ]] && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
     done
     if [[ "$assume_yes" != 1 ]]; then
-        read -r -p 'Write this profile? [y/N] ' confirmation
+        read -r -p 'Write this image? [y/N] ' confirmation
         [[ "$confirmation" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo 'Image creation cancelled.'; return 0; }
     fi
-    write_profile_from_init "$profile_name" "$target_dir" || return 1
+    write_image_from_init "$image_name" "$target_dir" || return 1
     if (( legacy_migration )); then
         backup_legacy_versions "$VERSIONS_ENV_FILE" || {
             echo 'Image was written but legacy versions.env could not be backed up; it remains in place.' >&2
@@ -286,22 +286,22 @@ EOF
 }
 
 build_image() {
-    local build_context status key value build_key profile_content="" dockerfile=Dockerfile.core
+    local build_context status key value build_key image_content="" dockerfile=Dockerfile.core
     local -a base_args=()
-    if [[ -n "$PARENT_PROFILE" ]]; then
-        AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" build || return $?
-        dockerfile=Dockerfile.profile
-        base_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE" --build-arg "PROFILE_NAME=$PROFILE" --build-arg "PROFILE_HASH=$PROFILE_HASH")
+    if [[ -n "$PARENT_IMAGE_NAME" ]]; then
+        AI_AGENT_IMAGE_NAME="$PARENT_IMAGE_NAME" AI_AGENT_IMAGE_STACK="${IMAGE_STACK:+$IMAGE_STACK:}$IMAGE_CONFIG" "$0" build || return $?
+        dockerfile=Dockerfile.image
+        base_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE" --build-arg "IMAGE_NAME=$IMAGE_CONFIG" --build-arg "IMAGE_HASH=$IMAGE_HASH")
     fi
     build_context="$(mktemp -d "${TMPDIR:-/tmp}/agent-build.XXXXXX")" || return 1
-    cp "$AGENT_HOME/dockerfiles/$dockerfile" "$AGENT_HOME/agent-entrypoint" "$AGENT_HOME/lib/create-image" "$build_context/" || return 1
+    cp "$AGENT_HOME/dockerfiles/$dockerfile" "$AGENT_HOME/agent-entrypoint" "$AGENT_HOME/lib/image-contents" "$build_context/" || return 1
     while IFS=$'\t' read -r key value; do
-        profile_content+="$key=$value"$'\n'
-        if [[ "$dockerfile" == Dockerfile.profile ]]; then
+        image_content+="$key=$value"$'\n'
+        if [[ "$dockerfile" == Dockerfile.image ]]; then
             if [[ "$key" == CLAUDE_VERSION || "$key" == CLAUDE_CODE_VERSION ]]; then
                 base_args+=(--build-arg "CLAUDE_CODE_VERSION=$value")
             else
-                for build_key in "${PROFILE_BUILD_ENV_KEYS[@]}"; do
+                for build_key in "${IMAGE_BUILD_ENV_KEYS[@]}"; do
                     if [[ "$key" == "$build_key" ]]; then
                         base_args+=(--build-arg "$key=$value")
                         break
@@ -309,8 +309,8 @@ build_image() {
                 done
             fi
         fi
-    done < "$PROFILE_RESOLVED_FILE"
-    run_docker build "${base_args[@]}" --build-arg "PROFILE_CONTENT=$profile_content" --build-arg "PROFILE_VERSION=$PROFILE_VERSION" \
+    done < "$IMAGE_RESOLVED_FILE"
+    run_docker build "${base_args[@]}" --build-arg "IMAGE_CONTENT=$image_content" --build-arg "IMAGE_VERSION=$IMAGE_VERSION" \
         --build-arg "PROJECT_VERSION=$AGENT_VERSION" "$@" \
         --tag "$IMAGE" -f "$build_context/$dockerfile" "$build_context"
     status=$?
@@ -319,48 +319,48 @@ build_image() {
 }
 
 # Images are ordinary KEY=VALUE files.  A preset supplies defaults, then a
-# profile in AI_AGENT_HOME/images replaces individual keys.
+# image in AI_AGENT_HOME/images replaces individual keys.
 # Do not source these files: they are configuration, not
 # shell programs.
-# Images are selected explicitly with `agent run PROFILE`. `build` also
+# Images are selected explicitly with `agent run IMAGE_CONFIG`. `build` also
 # accepts one immediately after its command (`agent build dev`). Resolve the
-# profile before command parsing so the image and container identity are
-# profile scoped.
-PROFILE="${AI_AGENT_PROFILE:-core}"
-PROFILE_EXPLICIT=0
-RUN_PROFILE=0
+# image before command parsing so the image and container identity are
+# image scoped.
+IMAGE_CONFIG="${AI_AGENT_IMAGE_NAME:-core}"
+IMAGE_EXPLICIT=0
+RUN_IMAGE=0
 ORIGINAL_ARGS=("$@")
 if [[ $# -gt 0 && "$1" == run ]]; then
     [[ $# -ge 2 && "$2" != -* ]] || {
         echo "Usage: agent run IMAGE" >&2
         exit 1
     }
-    PROFILE="$2"
-    PROFILE_EXPLICIT=1
-    RUN_PROFILE=1
+    IMAGE_CONFIG="$2"
+    IMAGE_EXPLICIT=1
+    RUN_IMAGE=1
     shift 2
 fi
 if [[ $# -gt 1 && "$1" == build && "$2" != -* ]]; then
-    PROFILE="$2"
-    PROFILE_EXPLICIT=1
+    IMAGE_CONFIG="$2"
+    IMAGE_EXPLICIT=1
     shift 2
     set -- build "$@"
 fi
 GLOBAL_IMAGES_DIR="$AGENT_HOME/images"
-PROFILE_PRESET_FILE="$GLOBAL_IMAGES_DIR/presets/$PROFILE.env"
-GLOBAL_PROFILE_FILE="$GLOBAL_IMAGES_DIR/$PROFILE.env"
-PROFILE_RESOLVED_FILE="$(mktemp "${TMPDIR:-/tmp}/agent-profile.XXXXXX")" || {
+IMAGE_PRESET_FILE="$GLOBAL_IMAGES_DIR/presets/$IMAGE_CONFIG.env"
+GLOBAL_IMAGE_FILE="$GLOBAL_IMAGES_DIR/$IMAGE_CONFIG.env"
+IMAGE_RESOLVED_FILE="$(mktemp "${TMPDIR:-/tmp}/agent-image.XXXXXX")" || {
     echo "Unable to create image resolver state." >&2
     exit 1
 }
-PROFILE_RAW_FILE="$PROFILE_RESOLVED_FILE"
-PROFILE_STACK="${AI_AGENT_PROFILE_STACK:-}"
+IMAGE_RAW_FILE="$IMAGE_RESOLVED_FILE"
+IMAGE_STACK="${AI_AGENT_IMAGE_STACK:-}"
 
 # shellcheck disable=SC2317 # invoked through the EXIT trap
-cleanup_profile_resolver() {
-    rm -f "$PROFILE_RAW_FILE" "$PROFILE_RESOLVED_FILE"
+cleanup_image_resolver() {
+    rm -f "$IMAGE_RAW_FILE" "$IMAGE_RESOLVED_FILE"
 }
-trap cleanup_profile_resolver EXIT
+trap cleanup_image_resolver EXIT
 
 list_configured_images() {
     local candidate name
@@ -373,7 +373,7 @@ list_configured_images() {
     done | LC_ALL=C sort -u | awk 'BEGIN { separator = "" } { printf "%s%s", separator, $0; separator = ", " } END { print "" }'
 }
 
-choose_profile() {
+choose_image() {
     local -a images=()
     local candidate index=1 response
 
@@ -403,7 +403,7 @@ choose_profile() {
     fi
 
     while true; do
-        if ! read -r -p 'Profile: ' response; then
+        if ! read -r -p 'Image: ' response; then
             echo >&2
             return 1
         fi
@@ -422,101 +422,101 @@ choose_profile() {
     done
 }
 
-append_profile_file() {
-    local profile_file="$1" line key value
-    [[ -f "$profile_file" ]] || return 0
+append_image_file() {
+    local image_file="$1" line key value
+    [[ -f "$image_file" ]] || return 0
 
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'\r'}"
         [[ -n "$line" && "$line" != \#* ]] || continue
         if [[ "$line" != *=* ]]; then
-            echo "Invalid image entry in $profile_file: $line" >&2
+            echo "Invalid image entry in $image_file: $line" >&2
             return 1
         fi
         key="${line%%=*}"
         value="${line#*=}"
         if [[ ! "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || [[ "$value" == *$'\t'* ]]; then
-            echo "Invalid image entry in $profile_file: $line" >&2
+            echo "Invalid image entry in $image_file: $line" >&2
             return 1
         fi
-        printf '%s\t%s\n' "$key" "$value" >> "$PROFILE_RAW_FILE"
-    done < "$profile_file"
+        printf '%s\t%s\n' "$key" "$value" >> "$IMAGE_RAW_FILE"
+    done < "$image_file"
 }
 
-if [[ ! "$PROFILE" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
-    echo "Invalid image name: $PROFILE" >&2
+if [[ ! "$IMAGE_CONFIG" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+    echo "Invalid image name: $IMAGE_CONFIG" >&2
     exit 1
 fi
-if [[ ":$PROFILE_STACK:" == *":$PROFILE:"* ]]; then
-    echo "Image inheritance cycle: ${PROFILE_STACK:+$PROFILE_STACK -> }$PROFILE" >&2
+if [[ ":$IMAGE_STACK:" == *":$IMAGE_CONFIG:"* ]]; then
+    echo "Image inheritance cycle: ${IMAGE_STACK:+$IMAGE_STACK -> }$IMAGE_CONFIG" >&2
     exit 1
 fi
-if [[ "$PROFILE" != core && ! -f "$PROFILE_PRESET_FILE" && ! -f "$GLOBAL_PROFILE_FILE" ]]; then
+if [[ "$IMAGE_CONFIG" != core && ! -f "$IMAGE_PRESET_FILE" && ! -f "$GLOBAL_IMAGE_FILE" ]]; then
     configured_images="$(list_configured_images)"
-    echo "Unknown image '$PROFILE'. Configured images: ${configured_images:-none}." >&2
+    echo "Unknown image '$IMAGE_CONFIG'. Configured images: ${configured_images:-none}." >&2
     exit 1
 fi
-append_profile_file "$PROFILE_PRESET_FILE" \
-    && append_profile_file "$GLOBAL_PROFILE_FILE" || exit 1
+append_image_file "$IMAGE_PRESET_FILE" \
+    && append_image_file "$GLOBAL_IMAGE_FILE" || exit 1
 
 # Keep only the last value for each key, then sort it so the hash is stable on
-# every supported host.  PROFILE is included to avoid collisions between names.
-PROFILE_RESOLVED_FILE="${PROFILE_RESOLVED_FILE}.resolved"
+# every supported host.  IMAGE_CONFIG is included to avoid collisions between names.
+IMAGE_RESOLVED_FILE="${IMAGE_RESOLVED_FILE}.resolved"
 awk -F '\t' '{ values[$1] = $2 } END { for (key in values) print key "\t" values[key] }' \
-    "$PROFILE_RAW_FILE" | LC_ALL=C sort > "$PROFILE_RESOLVED_FILE"
-PARENT_PROFILE="$(awk -F '\t' '$1 == "PARENT_PROFILE" { print $2 }' "$PROFILE_RESOLVED_FILE")"
-PROFILE_VERSION="$(awk -F '\t' '$1 == "PROFILE_VERSION" { print $2 }' "$PROFILE_RESOLVED_FILE")"
-PROFILE_VERSION="${PROFILE_VERSION:-1}"
-[[ "$PROFILE_VERSION" =~ ^[0-9]+$ ]] || { echo "PROFILE_VERSION must be a positive integer." >&2; exit 1; }
-if [[ "$PROFILE" == core && -n "$PARENT_PROFILE" ]]; then
+    "$IMAGE_RAW_FILE" | LC_ALL=C sort > "$IMAGE_RESOLVED_FILE"
+PARENT_IMAGE_NAME="$(awk -F '\t' '$1 == "PARENT_IMAGE" { print $2 }' "$IMAGE_RESOLVED_FILE")"
+IMAGE_VERSION="$(awk -F '\t' '$1 == "IMAGE_VERSION" { print $2 }' "$IMAGE_RESOLVED_FILE")"
+IMAGE_VERSION="${IMAGE_VERSION:-1}"
+[[ "$IMAGE_VERSION" =~ ^[0-9]+$ ]] || { echo "IMAGE_VERSION must be a positive integer." >&2; exit 1; }
+if [[ "$IMAGE_CONFIG" == core && -n "$PARENT_IMAGE_NAME" ]]; then
     echo "The core image cannot have a parent image." >&2
     exit 1
 fi
-if [[ "$PROFILE" != core && -z "$PARENT_PROFILE" ]]; then
-    echo "Image '$PROFILE' must declare PARENT_PROFILE. Select a parent with agent init or add PARENT_PROFILE=core." >&2
+if [[ "$IMAGE_CONFIG" != core && -z "$PARENT_IMAGE_NAME" ]]; then
+    echo "Image '$IMAGE_CONFIG' must declare PARENT_IMAGE. Select a parent with agent init or add PARENT_IMAGE=core." >&2
     exit 1
 fi
 PARENT_HASH=""
 PARENT_VERSION=""
-if [[ -n "$PARENT_PROFILE" ]]; then
-    [[ "$PARENT_PROFILE" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
-        echo "Invalid parent image name: $PARENT_PROFILE" >&2
+if [[ -n "$PARENT_IMAGE_NAME" ]]; then
+    [[ "$PARENT_IMAGE_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || {
+        echo "Invalid parent image name: $PARENT_IMAGE_NAME" >&2
         exit 1
     }
-    parent_description="$(AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" --print-profile 2>/dev/null)"
-    PARENT_HASH="$(awk -F= '$1 == "profile_hash" { print $2 }' <<< "$parent_description")"
-    PARENT_VERSION="$(awk -F= '$1 == "profile_version" { print $2 }' <<< "$parent_description")"
+    parent_description="$(AI_AGENT_IMAGE_NAME="$PARENT_IMAGE_NAME" AI_AGENT_IMAGE_STACK="${IMAGE_STACK:+$IMAGE_STACK:}$IMAGE_CONFIG" "$0" --print-image 2>/dev/null)"
+    PARENT_HASH="$(awk -F= '$1 == "image_hash" { print $2 }' <<< "$parent_description")"
+    PARENT_VERSION="$(awk -F= '$1 == "image_version" { print $2 }' <<< "$parent_description")"
     [[ -n "$PARENT_HASH" && -n "$PARENT_VERSION" ]] || {
-        echo "Unable to resolve parent image '$PARENT_PROFILE' for '$PROFILE'." >&2
+        echo "Unable to resolve parent image '$PARENT_IMAGE_NAME' for '$IMAGE_CONFIG'." >&2
         exit 1
     }
 fi
-PROFILE_HASH="$({ printf 'PROFILE=%s\n' "$PROFILE"; sed 's/\t/=/' "$PROFILE_RESOLVED_FILE"; printf 'PARENT_HASH=%s\n' "$PARENT_HASH"; } \
+IMAGE_HASH="$({ printf 'IMAGE_CONFIG=%s\n' "$IMAGE_CONFIG"; sed 's/\t/=/' "$IMAGE_RESOLVED_FILE"; printf 'PARENT_HASH=%s\n' "$PARENT_HASH"; } \
     | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi \
     | cut -c1-12)"
 
 configured_image=""
 if [[ -z "${AI_AGENT_IMAGE:-}" ]]; then
-    configured_image="$(awk -F '\t' '$1 == "AI_AGENT_IMAGE" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+    configured_image="$(awk -F '\t' '$1 == "AI_AGENT_IMAGE" { print $2 }' "$IMAGE_RESOLVED_FILE")"
 fi
-# A profile image is immutable from the launcher's point of view: changing a
-# selected tool/version changes PROFILE_HASH and therefore selects a new tag.
+# A image image is immutable from the launcher's point of view: changing a
+# selected tool/version changes IMAGE_HASH and therefore selects a new tag.
 # Keep AI_AGENT_IMAGE as the repository/tag prefix for compatibility with
 # existing callers, rather than treating it as the final generated image.
 IMAGE_REPOSITORY="${AI_AGENT_IMAGE:-${configured_image:-agent-container:$AGENT_VERSION}}"
-IMAGE="${IMAGE_REPOSITORY}-${PROFILE}-v${PROFILE_VERSION}-${PROFILE_HASH}"
-PARENT_IMAGE="${IMAGE_REPOSITORY}-${PARENT_PROFILE}-v${PARENT_VERSION}-${PARENT_HASH}"
+IMAGE="${IMAGE_REPOSITORY}-${IMAGE_CONFIG}-v${IMAGE_VERSION}-${IMAGE_HASH}"
+PARENT_IMAGE="${IMAGE_REPOSITORY}-${PARENT_IMAGE_NAME}-v${PARENT_VERSION}-${PARENT_HASH}"
 
 configured_runtime=""
 if [[ -z "${AI_AGENT_RUNTIME:-}" ]]; then
-    configured_runtime="$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME" { print $2 }' "$PROFILE_RESOLVED_FILE")"
+    configured_runtime="$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME" { print $2 }' "$IMAGE_RESOLVED_FILE")"
 fi
 CONTAINER_RUNTIME="${AI_AGENT_RUNTIME:-${configured_runtime:-docker}}"
 case "$CONTAINER_RUNTIME" in
     docker|rancher-desktop|colima|orbstack) RUNTIME_COMMAND=docker ;;
     podman) RUNTIME_COMMAND=podman ;;
     custom)
-        RUNTIME_COMMAND="${AI_AGENT_RUNTIME_COMMAND:-$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME_COMMAND" { print $2 }' "$PROFILE_RESOLVED_FILE")}"
+        RUNTIME_COMMAND="${AI_AGENT_RUNTIME_COMMAND:-$(awk -F '\t' '$1 == "AI_AGENT_RUNTIME_COMMAND" { print $2 }' "$IMAGE_RESOLVED_FILE")}"
         [[ -n "$RUNTIME_COMMAND" ]] || {
             echo 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' >&2
             exit 1

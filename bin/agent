@@ -99,7 +99,7 @@ if [[ -z "$WORKSPACE_NAME" ]]; then
 fi
 
 CONTAINER_HOSTNAME="${WORKSPACE_NAME}-${WORKSPACE_ID}"
-CONTAINER_NAME="agent-${CONTAINER_HOSTNAME}-${PROFILE}-${PROFILE_HASH}"
+CONTAINER_NAME="agent-${CONTAINER_HOSTNAME}-${IMAGE_CONFIG}-${IMAGE_HASH}"
 
 SESSIONS_DIR="$AGENT_HOME/sessions"
 SESSION_CONTAINER="$CONTAINER_NAME"
@@ -128,7 +128,7 @@ CREDENTIALS_DIR=""
 CREDENTIALS_READ_ONLY=0
 CREDENTIALS_REQUESTED=0
 LIMIT_EGRESS_TO_HOST_PORTS=""
-PRINT_PROFILE=0
+PRINT_IMAGE=0
 # -----------------------------------------------------------------------------
 # Verbose logging
 # -----------------------------------------------------------------------------
@@ -326,7 +326,7 @@ Options:
         agent --limit-egress-to-host-port 3000,8080 dev
 
   --credentials DIR
-      Share credentials from a home-style profile directory, read-write.
+      Share credentials from a home-style credential directory, read-write.
 
       Supported directories are mounted when present:
         DIR/.ssh       -> /home/agent/.ssh
@@ -541,8 +541,8 @@ find_running_container() {
     run_docker ps \
         --filter "label=agent-container=true" \
         --filter "label=agent-workspace=${WORKSPACE_ID}" \
-        --filter "label=agent-profile=${PROFILE}" \
-        --filter "label=agent-profile-hash=${PROFILE_HASH}" \
+        --filter "label=agent-image=${IMAGE_CONFIG}" \
+        --filter "label=agent-image-hash=${IMAGE_HASH}" \
         --format '{{.ID}}' \
         | head -n 1
 }
@@ -551,15 +551,15 @@ find_existing_container() {
     run_docker ps -a \
         --filter "label=agent-container=true" \
         --filter "label=agent-workspace=${WORKSPACE_ID}" \
-        --filter "label=agent-profile=${PROFILE}" \
-        --filter "label=agent-profile-hash=${PROFILE_HASH}" \
+        --filter "label=agent-image=${IMAGE_CONFIG}" \
+        --filter "label=agent-image-hash=${IMAGE_HASH}" \
         --format '{{.ID}}' \
         | head -n 1
 }
 
-# Deliberately do not filter by profile here. A bare `agent` resumes whatever
-# workspace container exists, and `agent run PROFILE` uses this to detect a
-# profile switch before it creates another container for the same workspace.
+# Deliberately do not filter by image here. A bare `agent` resumes whatever
+# workspace container exists, and `agent run IMAGE_CONFIG` uses this to detect a
+# image switch before it creates another container for the same workspace.
 find_workspace_container() {
     run_docker ps -a \
         --filter "label=agent-container=true" \
@@ -600,8 +600,8 @@ container_workspace_path() {
     printf '%s\n' "$workspace_path"
 }
 
-container_profile() {
-    run_docker inspect --format '{{index .Config.Labels "agent-profile"}}' "$1"
+container_image() {
+    run_docker inspect --format '{{index .Config.Labels "agent-image"}}' "$1"
 }
 
 codex_control_socket_isolated() {
@@ -800,7 +800,7 @@ update_configured_image() {
 
 confirm_current_image() {
     local response
-    # IMAGE includes the generated profile/hash suffix; compare the configured
+    # IMAGE includes the generated image/hash suffix; compare the configured
     # repository tag to the release instead.
     local image_tag="${IMAGE_REPOSITORY##*:}"
 
@@ -1181,8 +1181,8 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
 
-        --print-profile)
-            PRINT_PROFILE=1
+        --print-image)
+            PRINT_IMAGE=1
             shift
             ;;
 
@@ -1199,16 +1199,16 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "$PRINT_PROFILE" == 1 ]]; then
-    printf 'profile=%s\nprofile_hash=%s\n' "$PROFILE" "$PROFILE_HASH"
-    printf 'profile_version=%s\nagent_version=%s\n' "$PROFILE_VERSION" "$AGENT_VERSION"
-    [[ -n "$PARENT_PROFILE" ]] && printf 'parent_profile=%s\nparent_hash=%s\n' "$PARENT_PROFILE" "$PARENT_HASH"
-    sed 's/\t/=/' "$PROFILE_RESOLVED_FILE"
+if [[ "$PRINT_IMAGE" == 1 ]]; then
+    printf 'image=%s\nimage_hash=%s\n' "$IMAGE_CONFIG" "$IMAGE_HASH"
+    printf 'image_version=%s\nagent_version=%s\n' "$IMAGE_VERSION" "$AGENT_VERSION"
+    [[ -n "$PARENT_IMAGE_NAME" ]] && printf 'parent_image=%s\nparent_hash=%s\n' "$PARENT_IMAGE_NAME" "$PARENT_HASH"
+    sed 's/\t/=/' "$IMAGE_RESOLVED_FILE"
     exit 0
 fi
 
-# 0.2 profiles replace the old command-specific entry points.  Keep this
-# explicit instead of treating them as unknown profiles so upgrades get a
+# 0.2 images replace the old command-specific entry points.  Keep this
+# explicit instead of treating them as unknown images so upgrades get a
 # useful migration path.
 if [[ ${#COMMAND[@]} -gt 0 ]] && [[ "${COMMAND[0]}" =~ ^(exec|codex|claude|opencode)$ ]]; then
     echo "'agent ${COMMAND[0]}' was removed in 0.2. Use 'agent run IMAGE' to open a shell (for example: agent run dev)." >&2
@@ -1254,7 +1254,7 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
 
     case "${COMMAND[0]}" in
         init)
-            run_profile_init "${COMMAND[@]:1}" || exit $?
+            run_image_init "${COMMAND[@]:1}" || exit $?
             [[ "$INIT_SKIP_SHORTCUTS" == 1 ]] && exit 0
             BIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
             CURRENT_SHELL="$(current_shell_name)" || exit 1
@@ -1502,10 +1502,10 @@ if [[ ${#COMMAND[@]} -gt 0 ]] \
     exit 1
 fi
 
-# A bare launch is intentionally profile-agnostic: the workspace owns one
-# reusable container, regardless of the profile that originally created it.
-# Only when none exists do we need the user to select a profile.
-if [[ ${#COMMAND[@]} -eq 0 && "$PROFILE_EXPLICIT" == 0 ]]; then
+# A bare launch is intentionally image-agnostic: the workspace owns one
+# reusable container, regardless of the image that originally created it.
+# Only when none exists do we need the user to select a image.
+if [[ ${#COMMAND[@]} -eq 0 && "$IMAGE_EXPLICIT" == 0 ]]; then
     WORKSPACE_CONTAINER="$(find_workspace_container)"
     if [[ -n "$WORKSPACE_CONTAINER" ]]; then
         start_and_attach_container "$WORKSPACE_CONTAINER"
@@ -1513,8 +1513,8 @@ if [[ ${#COMMAND[@]} -eq 0 && "$PROFILE_EXPLICIT" == 0 ]]; then
 
     # Preserve the caller's stdout for the terminal check: command substitution
     # connects the picker's stdout to a pipe so its selection can be captured.
-    { SELECTED_PROFILE="$(choose_profile)" || exit $?; } 3>&1
-    _AGENT_UPGRADE_CHECKED=1 exec "$0" run "$SELECTED_PROFILE" "${ORIGINAL_ARGS[@]}"
+    { SELECTED_IMAGE="$(choose_image)" || exit $?; } 3>&1
+    _AGENT_UPGRADE_CHECKED=1 exec "$0" run "$SELECTED_IMAGE" "${ORIGINAL_ARGS[@]}"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1616,20 +1616,20 @@ if [[ -n "$RUNNING_CONTAINER" ]]; then
     exit 1
 fi
 
-# `run` makes changing the workspace profile an explicit, destructive choice.
+# `run` makes changing the workspace image an explicit, destructive choice.
 # Check stopped containers too, before asking to build the requested image.
-if [[ "$RUN_PROFILE" == 1 ]]; then
+if [[ "$RUN_IMAGE" == 1 ]]; then
     WORKSPACE_CONTAINER="$(find_workspace_container)"
     if [[ -n "$WORKSPACE_CONTAINER" ]] && [[ "$WORKSPACE_CONTAINER" != "$(find_existing_container)" ]]; then
-        EXISTING_PROFILE="$(container_profile "$WORKSPACE_CONTAINER")"
+        EXISTING_IMAGE="$(container_image "$WORKSPACE_CONTAINER")"
         while true; do
-            read -r -p "A '$EXISTING_PROFILE' container already exists. Use it or delete it and create '$PROFILE'? [U/d] " response || response="use"
+            read -r -p "A '$EXISTING_IMAGE' container already exists. Use it or delete it and create '$IMAGE_CONFIG'? [U/d] " response || response="use"
             case "$response" in
                 ""|[Uu]|[Uu][Ss][Ee])
                     start_and_attach_container "$WORKSPACE_CONTAINER"
                     ;;
                 [Dd]|[Dd][Ee][Ll][Ee][Tt][Ee])
-                    echo "Deleting existing '$EXISTING_PROFILE' container $WORKSPACE_CONTAINER"
+                    echo "Deleting existing '$EXISTING_IMAGE' container $WORKSPACE_CONTAINER"
                     run_docker rm -f "$WORKSPACE_CONTAINER" >/dev/null
                     break
                     ;;
@@ -1644,12 +1644,12 @@ fi
 ensure_image_exists
 
 # -----------------------------------------------------------------------------
-# Optional credential profile
+# Optional credential image
 # -----------------------------------------------------------------------------
 
 if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
     if [[ ! -d "$CREDENTIALS_DIR" ]]; then
-        echo "Credential profile is not a directory:" >&2
+        echo "Credential directory is not a directory:" >&2
         echo "  $CREDENTIALS_DIR" >&2
         exit 1
     fi
@@ -1689,7 +1689,7 @@ if [[ "$CREDENTIALS_REQUESTED" == 1 ]]; then
     fi
 
     if [[ ${#CREDENTIAL_MOUNT_ARGS[@]} -eq 0 ]]; then
-        echo "Credential profile contains no supported credential directories:" >&2
+        echo "Credential directory contains no supported credential directories:" >&2
         echo "  $CREDENTIALS_DIR" >&2
         echo "Expected .ssh and/or .config/gh." >&2
         exit 1
@@ -1871,8 +1871,8 @@ RUN_ARGS=(
     --label "agent-container=true"
     --label "agent-workspace=${WORKSPACE_ID}"
     --label "agent-workspace-path=${WORKSPACE}"
-    --label "agent-profile=${PROFILE}"
-    --label "agent-profile-hash=${PROFILE_HASH}"
+    --label "agent-image=${IMAGE_CONFIG}"
+    --label "agent-image-hash=${IMAGE_HASH}"
 
     --add-host "host.docker.internal:host-gateway"
     --workdir /workspace

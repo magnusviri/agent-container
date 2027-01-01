@@ -1,14 +1,14 @@
-# Profile management functions, dot-sourced by agent.ps1.
+# Image management functions, dot-sourced by agent.ps1.
 
-# Mirror the profile setting lists in lib/images.
-$script:ProfileValueKeys = @(
+# Mirror the image setting lists in lib/images.
+$script:ImageValueKeys = @(
     'AI_AGENT_IMAGE', 'CODEX_VERSION', 'CLAUDE_VERSION', 'OPENCODE_VERSION',
     'GEMINI_CLI_VERSION', 'COPILOT_CLI_VERSION', 'RUBY_VERSION', 'NODE_VERSION',
     'PYTHON_VERSION', 'RUST_VERSION', 'GO_VERSION', 'TERRAFORM_VERSION'
 )
-$script:ProfileInitKeys = @('AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND') + $script:ProfileValueKeys
-$script:ProfileSummaryKeys = @('PROFILE_KIND', 'PROFILE_VERSION', 'PARENT_PROFILE') + $script:ProfileInitKeys
-$script:ProfileBuildEnvKeys = @(
+$script:ImageInitKeys = @('AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND') + $script:ImageValueKeys
+$script:ImageSummaryKeys = @('IMAGE_KIND', 'IMAGE_VERSION', 'PARENT_IMAGE') + $script:ImageInitKeys
+$script:ImageBuildEnvKeys = @(
     'PYTHON_VERSION', 'RUBY_VERSION', 'NODE_VERSION', 'RUST_VERSION', 'GO_VERSION',
     'TERRAFORM_VERSION', 'CODEX_VERSION', 'OPENCODE_VERSION'
 )
@@ -18,33 +18,33 @@ function Invoke-AgentBuild {
 
     $dockerfile = 'Dockerfile.core'
     $baseArguments = @()
-    if ($script:Profile.ParentName) {
-        $previousProfile = $env:AI_AGENT_PROFILE
+    if ($script:ImageConfig.ParentName) {
+        $previousImage = $env:AI_AGENT_IMAGE_NAME
         try {
-            $env:AI_AGENT_PROFILE = $script:Profile.ParentName
+            $env:AI_AGENT_IMAGE_NAME = $script:ImageConfig.ParentName
             & $script:AgentLauncherPath build
             if ($LASTEXITCODE -ne 0) { throw "Parent image build failed with exit code $LASTEXITCODE." }
-        } finally { $env:AI_AGENT_PROFILE = $previousProfile }
-        $dockerfile = 'Dockerfile.profile'
-        $baseArguments = @('--build-arg', "BASE_IMAGE=$($script:ParentImage)", '--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)")
+        } finally { $env:AI_AGENT_IMAGE_NAME = $previousImage }
+        $dockerfile = 'Dockerfile.image'
+        $baseArguments = @('--build-arg', "BASE_IMAGE=$($script:ParentImage)", '--build-arg', "IMAGE_NAME=$($script:ImageConfig.Name)", '--build-arg', "IMAGE_HASH=$($script:ImageConfig.Hash)")
     }
     $buildContext = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-build-" + [guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Path $buildContext | Out-Null
     try {
-        foreach ($file in @("dockerfiles/$dockerfile", 'agent-entrypoint', 'lib/create-image')) {
+        foreach ($file in @("dockerfiles/$dockerfile", 'agent-entrypoint', 'lib/image-contents')) {
             Copy-Item -LiteralPath (Join-Path $script:AgentHome $file) -Destination $buildContext
         }
-        $lines = foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) { "$key=$($script:Profile.Settings[$key])" }
-        if ($script:Profile.ParentName) {
-            foreach ($key in $script:ProfileBuildEnvKeys) {
-                if ($script:Profile.Settings.ContainsKey($key)) { $baseArguments += @('--build-arg', "$key=$($script:Profile.Settings[$key])") }
+        $lines = foreach ($key in ($script:ImageConfig.Settings.Keys | Sort-Object)) { "$key=$($script:ImageConfig.Settings[$key])" }
+        if ($script:ImageConfig.ParentName) {
+            foreach ($key in $script:ImageBuildEnvKeys) {
+                if ($script:ImageConfig.Settings.ContainsKey($key)) { $baseArguments += @('--build-arg', "$key=$($script:ImageConfig.Settings[$key])") }
             }
-            $claudeVersion = $script:Profile.Settings['CLAUDE_VERSION']
-            if (-not $claudeVersion) { $claudeVersion = $script:Profile.Settings['CLAUDE_CODE_VERSION'] }
+            $claudeVersion = $script:ImageConfig.Settings['CLAUDE_VERSION']
+            if (-not $claudeVersion) { $claudeVersion = $script:ImageConfig.Settings['CLAUDE_CODE_VERSION'] }
             if ($claudeVersion) { $baseArguments += @('--build-arg', "CLAUDE_CODE_VERSION=$claudeVersion") }
         }
-        $profileContent = $lines -join "`n"
-        $arguments = @('build') + $baseArguments + @('--build-arg', "PROFILE_CONTENT=$profileContent", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', (Join-Path $buildContext $dockerfile), $buildContext)
+        $imageContent = $lines -join "`n"
+        $arguments = @('build') + $baseArguments + @('--build-arg', "IMAGE_CONTENT=$imageContent", '--build-arg', "IMAGE_VERSION=$($script:ImageConfig.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', (Join-Path $buildContext $dockerfile), $buildContext)
         Write-CommandLog $arguments
         & $script:RuntimeCommand @arguments
         if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
@@ -53,57 +53,57 @@ function Invoke-AgentBuild {
     }
 }
 
-function Resolve-AgentProfile {
+function Resolve-AgentImage {
     param(
-        [string] $Profile,
+        [string] $ImageConfig,
         [string] $AgentHome,
         [string[]] $Ancestors = @()
     )
 
-    if ($Profile -notmatch '^[a-z0-9][a-z0-9_-]*$') {
-        throw "Invalid image name: $Profile"
+    if ($ImageConfig -notmatch '^[a-z0-9][a-z0-9_-]*$') {
+        throw "Invalid image name: $ImageConfig"
     }
-    if ($Ancestors -contains $Profile) { throw "Image inheritance cycle: $($Ancestors -join ' -> ') -> $Profile" }
+    if ($Ancestors -contains $ImageConfig) { throw "Image inheritance cycle: $($Ancestors -join ' -> ') -> $ImageConfig" }
 
     $globalImages = Join-Path $AgentHome 'images'
-    $profileFiles = @(
-        (Join-Path $globalImages "presets/$Profile.env"),
-        (Join-Path $globalImages "$Profile.env")
+    $imageFiles = @(
+        (Join-Path $globalImages "presets/$ImageConfig.env"),
+        (Join-Path $globalImages "$ImageConfig.env")
     )
-    if ($Profile -ne 'core' -and -not ($profileFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
+    if ($ImageConfig -ne 'core' -and -not ($imageFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
         $names = @(
             (Get-ChildItem -LiteralPath $globalImages -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
             (Get-ChildItem -LiteralPath (Join-Path $globalImages 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName)
         ) | Sort-Object -Unique
         $configured = if ($names) { $names -join ', ' } else { 'none' }
-        throw "Unknown image '$Profile'. Configured images: $configured."
+        throw "Unknown image '$ImageConfig'. Configured images: $configured."
     }
 
     $settings = @{}
-    foreach ($profileFile in $profileFiles) {
-        if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) { continue }
-        foreach ($line in Get-Content -LiteralPath $profileFile) {
+    foreach ($imageFile in $imageFiles) {
+        if (-not (Test-Path -LiteralPath $imageFile -PathType Leaf)) { continue }
+        foreach ($line in Get-Content -LiteralPath $imageFile) {
             if (-not $line -or $line.StartsWith('#')) { continue }
             if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) {
-                throw "Invalid image entry in ${profileFile}: $line"
+                throw "Invalid image entry in ${imageFile}: $line"
             }
             $settings[$Matches[1]] = $Matches[2]
         }
     }
 
-    $parentProfile = $settings['PARENT_PROFILE']
-    if ($Profile -eq 'core' -and $parentProfile) { throw 'The core image cannot have a parent image.' }
-    if ($Profile -ne 'core' -and -not $parentProfile) { throw "Image '$Profile' must declare PARENT_PROFILE. Select a parent with agent init or add PARENT_PROFILE=core." }
+    $parentImage = $settings['PARENT_IMAGE']
+    if ($ImageConfig -eq 'core' -and $parentImage) { throw 'The core image cannot have a parent image.' }
+    if ($ImageConfig -ne 'core' -and -not $parentImage) { throw "Image '$ImageConfig' must declare PARENT_IMAGE. Select a parent with agent init or add PARENT_IMAGE=core." }
     $parentHash = ''
     $parentVersion = ''
-    if ($parentProfile) {
-        $parent = Resolve-AgentProfile -Profile $parentProfile -AgentHome $AgentHome -Ancestors ($Ancestors + $Profile)
+    if ($parentImage) {
+        $parent = Resolve-AgentImage -ImageConfig $parentImage -AgentHome $AgentHome -Ancestors ($Ancestors + $ImageConfig)
         $parentHash = $parent.Hash
         $parentVersion = $parent.Version
     }
-    $version = if ($settings['PROFILE_VERSION']) { $settings['PROFILE_VERSION'] } else { '1' }
-    if ($version -notmatch '^\d+$') { throw 'PROFILE_VERSION must be a positive integer.' }
-    $canonical = @("PROFILE=$Profile") + @($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" }) + @("PARENT_HASH=$parentHash")
+    $version = if ($settings['IMAGE_VERSION']) { $settings['IMAGE_VERSION'] } else { '1' }
+    if ($version -notmatch '^\d+$') { throw 'IMAGE_VERSION must be a positive integer.' }
+    $canonical = @("IMAGE_CONFIG=$ImageConfig") + @($settings.Keys | Sort-Object | ForEach-Object { "$_=$($settings[$_])" }) + @("PARENT_HASH=$parentHash")
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $bytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($canonical -join "`n") + "`n"))
@@ -112,9 +112,9 @@ function Resolve-AgentProfile {
         $sha256.Dispose()
     }
     [pscustomobject]@{
-        Name = $Profile
+        Name = $ImageConfig
         Settings = $settings
-        ParentName = $parentProfile
+        ParentName = $parentImage
         ParentHash = $parentHash
         ParentVersion = $parentVersion
         Version = $version
@@ -143,7 +143,7 @@ function Read-LegacyVersions {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
     $backupPath = "$Path.0.1.x.bak"
     if (Test-Path -LiteralPath $backupPath) { throw "Legacy backup already exists: $backupPath. Refusing to overwrite it." }
-    $values = @{ PROFILE = 'dev'; PROFILE_KIND = 'dev' }
+    $values = @{ IMAGE_CONFIG = 'dev'; IMAGE_KIND = 'dev' }
     foreach ($line in Get-Content -LiteralPath $Path) {
         if (-not $line -or $line.StartsWith('#')) { continue }
         if ($line -notmatch '^([A-Z][A-Z0-9_]*)=(.*)$' -or $Matches[2].Contains("`t")) {
@@ -157,7 +157,7 @@ function Read-LegacyVersions {
         if ($key) { $values[$key] = $Matches[2] }
     }
     Write-Host 'Legacy versions.env migration preview: dev (global)'
-    foreach ($key in $script:ProfileValueKeys) {
+    foreach ($key in $script:ImageValueKeys) {
         if ($values.ContainsKey($key)) { Write-Host "  $key=$($values[$key])" }
     }
     return $values
@@ -171,7 +171,7 @@ function Backup-LegacyVersions {
     Write-Output "Migrated legacy configuration backup: $backupPath"
 }
 
-function Invoke-ProfileInit {
+function Invoke-ImageInit {
     param(
         [string[]] $InitArguments,
         [string] $AgentHome
@@ -193,8 +193,8 @@ function Invoke-ProfileInit {
 Usage: agent init [--defaults-file FILE] [--yes] [--no-shortcuts]
 
 Interactively creates an image configuration under AI_AGENT_HOME/images. A defaults file
-uses KEY=VALUE lines; supported init keys are PROFILE,
-PROFILE_KIND, PROFILE_VERSION, PARENT_PROFILE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
+uses KEY=VALUE lines; supported init keys are IMAGE_CONFIG,
+IMAGE_KIND, IMAGE_VERSION, PARENT_IMAGE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
 RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
 '@ | Write-Output
                 return
@@ -203,30 +203,30 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
     }
     $coreDockerfile = Join-Path $AgentHome 'dockerfiles/Dockerfile.core'
-    $coreProfile = Join-Path $AgentHome 'images/core.env'
+    $coreImage = Join-Path $AgentHome 'images/core.env'
     $corePreset = Join-Path $AgentHome 'images/presets/core.env'
     if ((Test-Path -LiteralPath $coreDockerfile -PathType Leaf) -and
-        ((Test-Path -LiteralPath $coreProfile -PathType Leaf) -or (Test-Path -LiteralPath $corePreset -PathType Leaf))) {
+        ((Test-Path -LiteralPath $coreImage -PathType Leaf) -or (Test-Path -LiteralPath $corePreset -PathType Leaf))) {
         Write-Output 'Core image already exists; skipping image creation.'
         return
     }
     $legacyPath = Join-Path $AgentHome 'versions.env'
     $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } elseif (Test-Path -LiteralPath $legacyPath -PathType Leaf) { $legacyMigration = $true; Read-LegacyVersions $legacyPath } else { @{} }
     if (-not $defaultsFile -and -not $legacyMigration) {
-        $values['PROFILE'] = Read-Host 'Image (1 core, 2 dev, 3 ops, 4 custom; or a name) [2]'
-        if (-not $values['PROFILE']) { $values['PROFILE'] = '2' }
-        switch ($values['PROFILE']) {
-            '1' { $values['PROFILE'] = 'core' }
-            '2' { $values['PROFILE'] = 'dev' }
-            '3' { $values['PROFILE'] = 'ops' }
+        $values['IMAGE_CONFIG'] = Read-Host 'Image (1 core, 2 dev, 3 ops, 4 custom; or a name) [2]'
+        if (-not $values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] = '2' }
+        switch ($values['IMAGE_CONFIG']) {
+            '1' { $values['IMAGE_CONFIG'] = 'core' }
+            '2' { $values['IMAGE_CONFIG'] = 'dev' }
+            '3' { $values['IMAGE_CONFIG'] = 'ops' }
             '4' {
-                $values['PROFILE'] = Read-Host 'Custom image name [custom]'
-                if (-not $values['PROFILE']) { $values['PROFILE'] = 'custom' }
+                $values['IMAGE_CONFIG'] = Read-Host 'Custom image name [custom]'
+                if (-not $values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] = 'custom' }
             }
         }
-        if ($values['PROFILE'] -ne 'core') {
-            $values['PARENT_PROFILE'] = Read-Host 'Parent image [core]'
-            if (-not $values['PARENT_PROFILE']) { $values['PARENT_PROFILE'] = 'core' }
+        if ($values['IMAGE_CONFIG'] -ne 'core') {
+            $values['PARENT_IMAGE'] = Read-Host 'Parent image [core]'
+            if (-not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'core' }
         }
         foreach ($prompt in @(
             @('AI_AGENT_RUNTIME', 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'),
@@ -256,25 +256,25 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
             '3' { $values['AI_AGENT_RUNTIME'] = 'custom'; $values['AI_AGENT_RUNTIME_COMMAND'] = Read-Host 'Custom container runtime command [docker]'; if (-not $values['AI_AGENT_RUNTIME_COMMAND']) { $values['AI_AGENT_RUNTIME_COMMAND'] = 'docker' } }
         }
     }
-    $profileName = if ($values['PROFILE']) { $values['PROFILE'] } else { 'dev' }
-    if ($profileName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid image name: $profileName" }
+    $imageName = if ($values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] } else { 'dev' }
+    if ($imageName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid image name: $imageName" }
     if ($values.ContainsKey('SCOPE') -and $values['SCOPE'] -ne 'global') { throw 'Images are global; remove SCOPE from the defaults file.' }
     $targetDirectory = Join-Path $AgentHome 'images'
-    if (-not $values['PROFILE_KIND']) { $values['PROFILE_KIND'] = $profileName }
-    if ($profileName -ne 'core' -and -not $values['PARENT_PROFILE']) { $values['PARENT_PROFILE'] = 'core' }
-    $existingProfilePath = Join-Path $targetDirectory "$profileName.env"
-    if (-not $values['PROFILE_VERSION'] -and (Test-Path -LiteralPath $existingProfilePath -PathType Leaf)) {
-        $existingVersion = (Get-Content -LiteralPath $existingProfilePath | Where-Object { $_ -match '^PROFILE_VERSION=(\d+)$' } | Select-Object -First 1)
-        $values['PROFILE_VERSION'] = if ($existingVersion) { ([int]($existingVersion -replace '^PROFILE_VERSION=', '') + 1).ToString() } else { '1' }
+    if (-not $values['IMAGE_KIND']) { $values['IMAGE_KIND'] = $imageName }
+    if ($imageName -ne 'core' -and -not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'core' }
+    $existingImagePath = Join-Path $targetDirectory "$imageName.env"
+    if (-not $values['IMAGE_VERSION'] -and (Test-Path -LiteralPath $existingImagePath -PathType Leaf)) {
+        $existingVersion = (Get-Content -LiteralPath $existingImagePath | Where-Object { $_ -match '^IMAGE_VERSION=(\d+)$' } | Select-Object -First 1)
+        $values['IMAGE_VERSION'] = if ($existingVersion) { ([int]($existingVersion -replace '^IMAGE_VERSION=', '') + 1).ToString() } else { '1' }
     }
-    if (-not $values['PROFILE_VERSION']) { $values['PROFILE_VERSION'] = '1' }
+    if (-not $values['IMAGE_VERSION']) { $values['IMAGE_VERSION'] = '1' }
     if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = 'docker' }
     if ($values['AI_AGENT_RUNTIME'] -notin @('docker', 'podman', 'custom', 'rancher-desktop', 'colima', 'orbstack')) {
         throw 'AI_AGENT_RUNTIME must be docker, podman, or custom.'
     }
     if ($values['AI_AGENT_RUNTIME'] -eq 'custom' -and -not $values['AI_AGENT_RUNTIME_COMMAND']) { throw 'AI_AGENT_RUNTIME_COMMAND is required when AI_AGENT_RUNTIME=custom.' }
-    Write-Output "Image summary: $profileName"
-    foreach ($key in $script:ProfileSummaryKeys) {
+    Write-Output "Image summary: $imageName"
+    foreach ($key in $script:ImageSummaryKeys) {
         if ($values[$key]) { Write-Output "  $key=$($values[$key])" }
     }
     if (-not $assumeYes -and (Read-Host 'Write this image? [y/N]') -notmatch '^[Yy](es)?$') {
@@ -282,21 +282,21 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         return
     }
     $null = New-Item -ItemType Directory -Force -Path $targetDirectory
-    $profilePath = Join-Path $targetDirectory "$profileName.env"
-    $contents = @('# Generated by agent init. Edit values or rerun init to update.', "PROFILE_KIND=$($values['PROFILE_KIND'])", "PROFILE_VERSION=$($values['PROFILE_VERSION'])")
-    if ($profileName -ne 'core') { $contents += "PARENT_PROFILE=$($values['PARENT_PROFILE'])" }
-    foreach ($key in $script:ProfileInitKeys) {
+    $imagePath = Join-Path $targetDirectory "$imageName.env"
+    $contents = @('# Generated by agent init. Edit values or rerun init to update.', "IMAGE_KIND=$($values['IMAGE_KIND'])", "IMAGE_VERSION=$($values['IMAGE_VERSION'])")
+    if ($imageName -ne 'core') { $contents += "PARENT_IMAGE=$($values['PARENT_IMAGE'])" }
+    foreach ($key in $script:ImageInitKeys) {
         if ($values[$key]) { $contents += "$key=$($values[$key])" }
     }
-    Set-Content -LiteralPath $profilePath -Value $contents -Encoding ASCII
-    if ($profileName -ne 'core') {
-        $profileDockerfile = Join-Path (Join-Path (Split-Path -Parent $targetDirectory) 'dockerfiles') "Dockerfile.$profileName"
-        if (-not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.profile') -PathType Leaf)) {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profileDockerfile) | Out-Null
-            Copy-Item -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.profile') -Destination $profileDockerfile
+    Set-Content -LiteralPath $imagePath -Value $contents -Encoding ASCII
+    if ($imageName -ne 'core') {
+        $imageDockerfile = Join-Path (Join-Path (Split-Path -Parent $targetDirectory) 'dockerfiles') "Dockerfile.$imageName"
+        if (-not (Test-Path -LiteralPath $imageDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.image') -PathType Leaf)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $imageDockerfile) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.image') -Destination $imageDockerfile
         }
     }
-    Write-Output "Wrote image configuration: $profilePath"
+    Write-Output "Wrote image configuration: $imagePath"
     if ($legacyMigration) { Backup-LegacyVersions $legacyPath }
 }
 
