@@ -2,16 +2,16 @@
 
 ## Project Structure & Module Organization
 
-This repository contains container launcher scripts at the root. `agent` is the Bash launcher, `agent.ps1` is its PowerShell counterpart, and `agent.cmd` is the Windows command wrapper. `agent-entrypoint` initializes the container user and dispatches commands. `Dockerfile.core` defines the base image; `VERSION` contains the release version. Keep corresponding behavior aligned across the Bash and PowerShell launchers.
+This repository contains container launcher scripts in `bin/`. `agent` is the Bash launcher, `agent.ps1` is its PowerShell counterpart, and `agent.cmd` is the Windows command wrapper. `agent-entrypoint` initializes the container user and dispatches commands. `dockerfiles/Dockerfile.core` defines the base image; `VERSION` contains the release version. Keep corresponding behavior aligned across the Bash and PowerShell launchers.
 
 The current checkout has no dedicated tests or assets directory. The Dockerfile references additional build inputs, including `agent-config-audit`, `ralph`, and container guidance files, which are not present in this checkout.
 
 ## Build, Test, and Development Commands
 
-- `bash -n agent agent-entrypoint` checks Bash syntax without starting a container.
-- `shellcheck agent agent-entrypoint` checks shell scripts for common errors.
-- `AI_AGENT_HOME="$PWD" ./agent --version` prints the launcher version using this checkout's `VERSION` file.
-- `docker build -f Dockerfile.core .` builds the core image when all referenced build inputs and a Docker daemon are available.
+- `bash -n bin/agent agent-entrypoint` checks Bash syntax without starting a container.
+- `shellcheck bin/agent agent-entrypoint` checks shell scripts for common errors.
+- `AI_AGENT_HOME="$PWD" ./bin/agent --version` prints the launcher version using this checkout's `VERSION` file.
+- `AI_AGENT_HOME="$PWD" ./bin/agent build` builds the core image when a Docker daemon is available.
 
 Image builds and container runs require a reachable Docker daemon; the standard development container may not provide one.
 

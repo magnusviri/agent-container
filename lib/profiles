@@ -166,10 +166,6 @@ write_profile_from_init() {
         done
     } > "$temp_file"
     mv "$temp_file" "$target_file"
-    if [[ "$profile_name" != core && ! -f "${target_dir%/profiles}/dockerfiles/Dockerfile.$profile_name" && -f "$AGENT_HOME/profiles/templates/Dockerfile.profile" ]]; then
-        mkdir -p "${target_dir%/profiles}/dockerfiles"
-        cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "${target_dir%/profiles}/dockerfiles/Dockerfile.$profile_name"
-    fi
     echo "Wrote profile: $target_file"
 }
 
@@ -270,40 +266,24 @@ EOF
 }
 
 build_image() {
-    local key value profile_dockerfile
-    local -a build_args=()
-    local -a parent_build_args=()
-    local -a docker_build_args=("$@")
-
-    profile_dockerfile="$AGENT_HOME/dockerfiles/Dockerfile.${PROFILE}"
-    if [[ "$PROFILE" == core ]]; then
-        profile_dockerfile="$AGENT_HOME/Dockerfile.core"
-    elif [[ ! -f "$profile_dockerfile" ]]; then
-        mkdir -p "${profile_dockerfile%/*}"
-        cp "$AGENT_HOME/profiles/templates/Dockerfile.profile" "$profile_dockerfile"
-    fi
-
-    # The resolved file is already sorted and contains no executable shell
-    # syntax. Pass it only as Docker build arguments, never through eval/source.
-    while IFS=$'\t' read -r key value; do
-        [[ "$key" == "PROFILE_KIND" || "$key" == "PARENT_PROFILE" || "$key" == "AI_AGENT_IMAGE" || "$key" == "AI_AGENT_RUNTIME" || "$key" == "AI_AGENT_RUNTIME_COMMAND" ]] && continue
-        build_args+=(--build-arg "$key=$value")
-    done < "$PROFILE_RESOLVED_FILE"
-
+    local build_context status key value profile_content="" dockerfile=Dockerfile.core
+    local -a base_args=()
     if [[ -n "$PARENT_PROFILE" ]]; then
-        AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" build
-        parent_build_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE")
+        AI_AGENT_PROFILE="$PARENT_PROFILE" AI_AGENT_PROFILE_STACK="${PROFILE_STACK:+$PROFILE_STACK:}$PROFILE" "$0" build || return $?
+        dockerfile=Dockerfile.profile
+        base_args=(--build-arg "BASE_IMAGE=$PARENT_IMAGE" --build-arg "PROFILE_NAME=$PROFILE")
     fi
-    run_docker build \
-        "${build_args[@]}" \
-        "${parent_build_args[@]}" \
-        --build-arg "PROFILE_NAME=$PROFILE" \
-        --build-arg "PROFILE_HASH=$PROFILE_HASH" \
-        --build-arg "PROJECT_VERSION=$AGENT_VERSION" \
-        "${docker_build_args[@]}" \
-        --tag "$IMAGE" \
-        -f "$profile_dockerfile" \
-        "$AGENT_HOME"
+    build_context="$(mktemp -d "${TMPDIR:-/tmp}/agent-build.XXXXXX")" || return 1
+    cp "$AGENT_HOME/dockerfiles/$dockerfile" "$AGENT_HOME/agent-entrypoint" "$AGENT_HOME/lib/install-profile" "$build_context/" || return 1
+    while IFS=$'\t' read -r key value; do
+        profile_content+="$key=$value"$'\n'
+    done < "$PROFILE_RESOLVED_FILE"
+    run_docker build "${base_args[@]}" --build-arg "PROFILE_CONTENT=$profile_content" --build-arg "PROFILE_VERSION=$PROFILE_VERSION" \
+        --build-arg "PROJECT_VERSION=$AGENT_VERSION" "$@" \
+        --tag "$IMAGE" -f "$build_context/$dockerfile" "$build_context"
+    status=$?
+    rm -rf "$build_context"
+    return "$status"
 }
 
 # Profiles are ordinary KEY=VALUE files.  A preset supplies defaults, then a

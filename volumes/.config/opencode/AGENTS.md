@@ -1,1 +1,1 @@
-/usr/local/share/agent-container/AGENTS.md
+../../AGENTS-CONTAINER.md

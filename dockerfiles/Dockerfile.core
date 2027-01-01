@@ -47,25 +47,16 @@ RUN useradd -m -s /bin/bash agent \
     && /usr/sbin/sshd -t
 
 WORKDIR /workspace
-COPY agent-entrypoint agent-config-audit ralph /usr/local/bin/
+COPY agent-entrypoint /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/agent-entrypoint
 
 ARG PROJECT_VERSION=dev
 ARG PROFILE_VERSION=1
-ARG NODE_VERSION=
-ARG CODEX_VERSION=
-ARG CLAUDE_VERSION=
-ARG OPENCODE_VERSION=
-RUN set -eux; \
-    if [ -n "$NODE_VERSION" ]; then mise install --system "node@$NODE_VERSION" && mise use -g "node@$NODE_VERSION"; fi; \
-    mise reshim; \
-    if [ -n "$NODE_VERSION" ]; then \
-      if [ -n "$CODEX_VERSION" ]; then npm install --global "@openai/codex@$CODEX_VERSION"; fi; \
-      if [ -n "$CLAUDE_VERSION" ]; then npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"; fi; \
-      if [ -n "$OPENCODE_VERSION" ]; then npm install --global "opencode-ai@$OPENCODE_VERSION"; fi; \
-      npm cache clean --force; \
-    fi; \
-    rm -rf "$MISE_DATA_DIR/downloads" /root/.cache/mise /root/.npm
+COPY install-profile /tmp/agent-profile/install-profile
+ARG PROFILE_CONTENT=
+RUN printf '%s\n' "$PROFILE_CONTENT" > /tmp/agent-profile/profile.env \
+    && /bin/bash /tmp/agent-profile/install-profile /tmp/agent-profile/profile.env \
+    && rm -rf /tmp/agent-profile
 LABEL org.opencontainers.image.title="agent-container-core" \
     org.opencontainers.image.version="${PROJECT_VERSION}" \
     org.opencontainers.image.profile="core" \

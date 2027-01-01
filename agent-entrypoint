@@ -10,10 +10,6 @@ AGENT_USER=agent
 # tools, including Cargo and vendor-installed agent-local CLIs.
 export PATH="/home/${AGENT_USER}/.local/bin:/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-if ! AGENT_USER="$AGENT_USER" /usr/local/bin/agent-config-audit; then
-  echo "Warning: unable to audit external configuration paths." >&2
-fi
-
 if [[ "${AGENT_SSH_ENABLED:-0}" == 1 ]]; then
   if [[ -n "${AGENT_SSH_PASSWORD:-}" ]]; then
     SSH_PASSWORD="$AGENT_SSH_PASSWORD"

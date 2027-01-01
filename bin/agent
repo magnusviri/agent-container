@@ -21,7 +21,7 @@ if [[ ! "$PROJECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; 
 fi
 
 # A successful interactive migration returns 10 to stop the original command.
-upgrade_script="$AGENT_HOME/upgrade"
+upgrade_script="$AGENT_HOME/bin/upgrade"
 if [[ ! -f "$upgrade_script" ]]; then
     upgrade_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/upgrade"
 fi
@@ -64,7 +64,7 @@ WORKSPACE="$(pwd -P)"
 # Prefer the agent home so installed launcher shortcuts find the same library.
 profiles_script="$AGENT_HOME/lib/profiles"
 if [[ ! -f "$profiles_script" ]]; then
-    profiles_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/profiles"
+    profiles_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/../lib/profiles"
 fi
 # shellcheck source=lib/profiles
 source "$profiles_script"
@@ -204,7 +204,7 @@ Behavior:
       whether to use it or delete it and create the requested profile.
 
   agent init
-      Interactively create or update a profile, then install shortcuts for the
+      Interactively create or update a profile, then configure the
       launcher itself. Use --defaults-file FILE --yes for unattended setup,
       and --no-shortcuts when automation should only generate the profile.
       Profiles are stored in AI_AGENT_HOME/profiles.
@@ -213,9 +213,9 @@ Behavior:
       values, requires confirmation, writes the dev profile, and renames it to
       versions.env.0.1.x.bak.
 
-      Creates 'agent' and 'agent-container' symlinks to this script in:
+      Adds the launcher directory to PATH:
 
-        ~/.agent-container/bin
+        the repository bin directory
 
       and appends that directory plus the `agent cd` shell integration to the
       current shell's startup file (~/.bashrc for Bash or ~/.zshrc for Zsh)
@@ -476,32 +476,6 @@ port_is_available() {
 
     # If we cannot test it, assume unavailable rather than risk a collision.
     return 1
-}
-
-resolve_realpath() {
-    local path="$1"
-    local directory file target
-
-    # Linux/coreutils readlink; falls back to manual symlink resolution below.
-    if command -v readlink >/dev/null 2>&1 && readlink -f "$path" >/dev/null 2>&1; then
-        printf '%s\n' "$(readlink -f "$path")"
-        return
-    fi
-
-    directory="$(cd "$(dirname "$path")" && pwd -P)"
-    file="$(basename "$path")"
-
-    while [[ -L "$directory/$file" ]]; do
-        target="$(readlink "$directory/$file")"
-        if [[ "$target" == /* ]]; then
-            directory="$(cd "$(dirname "$target")" && pwd -P)"
-        else
-            directory="$(cd "$directory/$(dirname "$target")" && pwd -P)"
-        fi
-        file="$(basename "$target")"
-    done
-
-    printf '%s\n' "$directory/$file"
 }
 
 current_shell_name() {
@@ -1276,8 +1250,7 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
         init)
             run_profile_init "${COMMAND[@]:1}" || exit $?
             [[ "$INIT_SKIP_SHORTCUTS" == 1 ]] && exit 0
-            SCRIPT_PATH="$(resolve_realpath "$0")"
-            BIN_DIR="$AGENT_HOME/bin"
+            BIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
             CURRENT_SHELL="$(current_shell_name)" || exit 1
             case "$CURRENT_SHELL" in
                 bash)
@@ -1289,11 +1262,6 @@ if [[ ${#COMMAND[@]} -gt 0 ]]; then
             esac
             PATH_EXPORT="export PATH=\"${BIN_DIR}:\$PATH\""
             SHELL_INTEGRATION_MARKER='# agent-container shell integration'
-
-            mkdir -p "$BIN_DIR"
-
-            ln -sf "$SCRIPT_PATH" "$BIN_DIR/agent"
-            ln -sf "$SCRIPT_PATH" "$BIN_DIR/agent-container"
 
             if [[ -f "$SHELL_RC" ]] && grep -Fq "$PATH_EXPORT" "$SHELL_RC"; then
                 echo "PATH entry already present in $SHELL_RC."
@@ -1330,10 +1298,6 @@ EOF
                 echo "Added shell integration to $SHELL_RC."
             fi
 
-            echo
-            echo "Installed shortcuts:"
-            echo "  $BIN_DIR/agent"
-            echo "  $BIN_DIR/agent-container"
             echo
             echo "Restart your shell or run: source $SHELL_RC"
             echo "Then use 'agent' from anywhere."
@@ -1917,6 +1881,7 @@ RUN_ARGS=(
 
     --volume "$WORKSPACE:/workspace"
 
+    --volume "$AGENT_HOME/volumes/AGENTS-CONTAINER.md:/home/agent/AGENTS-CONTAINER.md:ro"
     --volume "$AGENT_HOME/volumes/.codex:/home/agent/.codex"
     # Codex app-server creates a Unix-domain control socket here. Keep it out
     # of the host-backed Codex state mount: filesystem event forwarding for a

@@ -3,29 +3,33 @@
 function Invoke-AgentBuild {
     param([string[]] $DockerBuildArguments = @())
 
-    $buildArguments = [System.Collections.Generic.List[string]]::new()
-    $profileDockerfile = if ($script:Profile.Name -eq 'core') { Join-Path $script:AgentHome 'Dockerfile.core' } else { Join-Path $script:AgentHome "dockerfiles/Dockerfile.$($script:Profile.Name)" }
-    if ($script:Profile.Name -ne 'core' -and -not (Test-Path -LiteralPath $profileDockerfile -PathType Leaf)) {
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profileDockerfile) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $script:AgentHome 'profiles/templates/Dockerfile.profile') -Destination $profileDockerfile
-    }
-
-    foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) {
-        if ($key -in @('PROFILE_KIND', 'PARENT_PROFILE', 'AI_AGENT_RUNTIME', 'AI_AGENT_RUNTIME_COMMAND', 'AI_AGENT_IMAGE')) { continue }
-        $buildArguments.Add('--build-arg')
-        $buildArguments.Add("$key=$($script:Profile.Settings[$key])")
-    }
-
+    $dockerfile = 'Dockerfile.core'
+    $baseArguments = @()
     if ($script:Profile.ParentName) {
         $previousProfile = $env:AI_AGENT_PROFILE
-        try { $env:AI_AGENT_PROFILE = $script:Profile.ParentName; & $script:AgentLauncherPath build } finally { $env:AI_AGENT_PROFILE = $previousProfile }
-        if ($LASTEXITCODE -ne 0) { throw "Parent profile build failed with exit code $LASTEXITCODE." }
+        try {
+            $env:AI_AGENT_PROFILE = $script:Profile.ParentName
+            & $script:AgentLauncherPath build
+            if ($LASTEXITCODE -ne 0) { throw "Parent profile build failed with exit code $LASTEXITCODE." }
+        } finally { $env:AI_AGENT_PROFILE = $previousProfile }
+        $dockerfile = 'Dockerfile.profile'
+        $baseArguments = @('--build-arg', "BASE_IMAGE=$($script:ParentImage)", '--build-arg', "PROFILE_NAME=$($script:Profile.Name)")
     }
-    $baseArguments = if ($script:Profile.ParentName) { @('--build-arg', "BASE_IMAGE=$($script:ParentImage)") } else { @() }
-    $arguments = @('build') + $buildArguments.ToArray() + $baseArguments + @('--build-arg', "PROFILE_NAME=$($script:Profile.Name)", '--build-arg', "PROFILE_HASH=$($script:Profile.Hash)", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', $profileDockerfile, $script:AgentHome)
-    Write-CommandLog $arguments
-    & docker @arguments
-    if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
+    $buildContext = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-build-" + [guid]::NewGuid().ToString())
+    New-Item -ItemType Directory -Path $buildContext | Out-Null
+    try {
+        foreach ($file in @("dockerfiles/$dockerfile", 'agent-entrypoint', 'lib/install-profile')) {
+            Copy-Item -LiteralPath (Join-Path $script:AgentHome $file) -Destination $buildContext
+        }
+        $lines = foreach ($key in ($script:Profile.Settings.Keys | Sort-Object)) { "$key=$($script:Profile.Settings[$key])" }
+        $profileContent = $lines -join "`n"
+        $arguments = @('build') + $baseArguments + @('--build-arg', "PROFILE_CONTENT=$profileContent", '--build-arg', "PROFILE_VERSION=$($script:Profile.Version)", '--build-arg', "PROJECT_VERSION=$($script:AgentVersion)") + $DockerBuildArguments + @('--tag', $script:Image, '-f', (Join-Path $buildContext $dockerfile), $buildContext)
+        Write-CommandLog $arguments
+        & $script:RuntimeCommand @arguments
+        if ($LASTEXITCODE -ne 0) { throw "Container runtime image build failed with exit code $LASTEXITCODE." }
+    } finally {
+        Remove-Item -LiteralPath $buildContext -Recurse -Force
+    }
 }
 
 function Resolve-AgentProfile {

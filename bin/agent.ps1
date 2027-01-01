@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 $Arguments = @($args)
 $script:AgentLauncherPath = $PSCommandPath
-. (Join-Path $PSScriptRoot 'lib/profiles.ps1')
+. (Join-Path $PSScriptRoot '../lib/profiles.ps1')
 $ContainerPath = '/home/agent/.local/bin:/usr/local/share/mise/shims:/usr/local/share/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 function Show-Usage {
@@ -46,7 +46,7 @@ Behavior:
       Without PROFILE, the core profile is used.
 
   agent init
-      Interactively create or update a profile, then install shortcuts for the
+      Interactively create or update a profile, then configure the
       launcher itself. Use --defaults-file FILE --yes for unattended setup,
       and --no-shortcuts when automation should only generate the profile.
       Profiles are stored in AI_AGENT_HOME/profiles.
@@ -55,13 +55,13 @@ Behavior:
       values, requires confirmation, writes the dev profile, and renames it to
       versions.env.0.1.x.bak.
 
-      Creates 'agent' and 'agent-container' shortcuts in:
+      Adds the launcher directory to PATH:
 
-        ~/.agent-container/bin
+        the repository bin directory
 
       and appends that directory to the user PATH. It also adds `agent cd`
       integration to the current user's PowerShell profile. Run it again to
-      refresh the shortcuts, PATH entry, and shell integration.
+      refresh the PATH entry and shell integration.
 
   agent tunnel
       Open the configured SSH tunnels to the running workspace container.
@@ -894,22 +894,8 @@ try {
         Invoke-ProfileInit -InitArguments $initArguments -AgentHome $script:AgentHome
         if ($script:InitSkipShortcuts) { exit 0 }
 
-        $installDirectory = $PSScriptRoot.TrimEnd('\')
-        $binDirectory = Join-Path $script:AgentHome 'bin'
-        $null = New-Item -ItemType Directory -Force -Path $binDirectory
-
+        $binDirectory = $PSScriptRoot.TrimEnd('\')
         $agentCmdShortcut = Join-Path $binDirectory 'agent.cmd'
-        $agentPs1Shortcut = Join-Path $binDirectory 'agent.ps1'
-        $agentContainerCmdShortcut = Join-Path $binDirectory 'agent-container.cmd'
-        $agentContainerPs1Shortcut = Join-Path $binDirectory 'agent-container.ps1'
-
-        $cmdBody = "@echo off`r`n`"%~dp0agent.ps1`" %*`r`nexit /b %ERRORLEVEL%"
-        $ps1Body = "& `"$($installDirectory.Replace('\', '\\'))\\agent.ps1`" @args"
-
-        Set-Content -LiteralPath $agentCmdShortcut -Value $cmdBody -NoNewline -Encoding ASCII
-        Set-Content -LiteralPath $agentContainerCmdShortcut -Value $cmdBody -NoNewline -Encoding ASCII
-        Set-Content -LiteralPath $agentPs1Shortcut -Value $ps1Body -NoNewline -Encoding ASCII
-        Set-Content -LiteralPath $agentContainerPs1Shortcut -Value $ps1Body -NoNewline -Encoding ASCII
 
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         $pathEntries = @($userPath -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -966,12 +952,8 @@ function agent {
         }
 
         Write-Output ''
-        Write-Output 'Installed shortcuts:'
-        Write-Output "  $agentCmdShortcut"
-        Write-Output "  $agentContainerCmdShortcut"
-        Write-Output ''
         Write-Output 'Open a new terminal window so the PATH and shell integration take effect,'
-        Write-Output 'then use agent or agent-container from anywhere.'
+        Write-Output 'then use agent from anywhere.'
         exit 0
     }
 
@@ -1262,6 +1244,7 @@ function agent {
         # is told the surrounding environment is already a sandbox.
         '--env', 'IS_SANDBOX=1',
         '--volume', "$($script:Workspace):/workspace",
+        '--volume', "$(Join-Path $script:AgentHome 'volumes/AGENTS-CONTAINER.md'):/home/agent/AGENTS-CONTAINER.md:ro",
         '--volume', "$(Join-Path $script:AgentHome 'volumes/.codex'):/home/agent/.codex",
         # Codex app-server creates a Unix-domain control socket here. Keep it
         # out of the host-backed Codex state mount to avoid host filesystem
@@ -1302,25 +1285,24 @@ exec /usr/local/bin/agent-entrypoint "$@"
     }
 
     # Git for Windows may check symlinks out as files containing only their
-    # target. Overlay the image instruction source in that case without
-    # changing the host checkout. Linux containers use the tracked symlinks to
-    # the canonical file installed in the image.
-    $canonicalInstructions = Join-Path $script:AgentHome 'AGENTS-CONTAINER.md'
+    # target. Overlay the shared instructions in that case without changing
+    # the host checkout. Other containers use the tracked relative symlinks.
+    $canonicalInstructions = Join-Path $script:AgentHome 'volumes/AGENTS-CONTAINER.md'
     $codexInstructions = Join-Path $script:AgentHome 'volumes/.codex/AGENTS.md'
     $claudeInstructions = Join-Path $script:AgentHome 'volumes/.claude/CLAUDE.md'
     $openCodeInstructions = Join-Path $script:AgentHome 'volumes/.config/opencode/AGENTS.md'
     if ((Test-Path -LiteralPath $canonicalInstructions -PathType Leaf) -and
-        (Test-GitSymlinkPlaceholder $codexInstructions '/usr/local/share/agent-container/AGENTS.md')) {
+        (Test-GitSymlinkPlaceholder $codexInstructions '../AGENTS-CONTAINER.md')) {
         @('--volume', "${canonicalInstructions}:/home/agent/.codex/AGENTS.md:ro") |
             ForEach-Object { $runArguments.Add($_) }
     }
     if ((Test-Path -LiteralPath $canonicalInstructions -PathType Leaf) -and
-        (Test-GitSymlinkPlaceholder $claudeInstructions '/usr/local/share/agent-container/AGENTS.md')) {
+        (Test-GitSymlinkPlaceholder $claudeInstructions '../AGENTS-CONTAINER.md')) {
         @('--volume', "${canonicalInstructions}:/home/agent/.claude/CLAUDE.md:ro") |
             ForEach-Object { $runArguments.Add($_) }
     }
     if ((Test-Path -LiteralPath $canonicalInstructions -PathType Leaf) -and
-        (Test-GitSymlinkPlaceholder $openCodeInstructions '/usr/local/share/agent-container/AGENTS.md')) {
+        (Test-GitSymlinkPlaceholder $openCodeInstructions '../../AGENTS-CONTAINER.md')) {
         @('--volume', "${canonicalInstructions}:/home/agent/.config/opencode/AGENTS.md:ro") |
             ForEach-Object { $runArguments.Add($_) }
     }
