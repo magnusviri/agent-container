@@ -248,7 +248,39 @@ EOF
         image_name="$(init_value_get IMAGE_CONFIG)"
         init_value_set IMAGE_KIND "$(init_value_get IMAGE_KIND "$image_name")"
         if [[ "$image_name" != base ]]; then
-            prompt_init_value PARENT_IMAGE 'Parent image' 'base'
+            local -a parent_images=()
+            local parent_default parent_choice
+            parent_default="$(init_value_get PARENT_IMAGE base)"
+            echo 'Available parent images:'
+            index=1
+            for candidate in "${available_images[@]}"; do
+                [[ "$candidate" == "$image_name" ]] && continue
+                parent_images+=("$candidate")
+                printf '  %d) %s\n' "$index" "$candidate"
+                ((index++))
+            done
+            [[ ${#parent_images[@]} -gt 0 ]] || { echo 'No parent images are configured.' >&2; return 1; }
+            while true; do
+                read -r -p "Select a parent image [$parent_default]: " response || return 1
+                if [[ -z "$response" ]]; then
+                    for parent_choice in "${parent_images[@]}"; do
+                        if [[ "$parent_choice" == "$parent_default" ]]; then
+                            init_value_set PARENT_IMAGE "$parent_choice"
+                            break 2
+                        fi
+                    done
+                else
+                    index=1
+                    for parent_choice in "${parent_images[@]}"; do
+                        if [[ "$response" == "$index" ]]; then
+                            init_value_set PARENT_IMAGE "$parent_choice"
+                            break 2
+                        fi
+                        ((index++))
+                    done
+                fi
+                echo 'Enter a listed number.' >&2
+            done
         fi
         prompt_init_value CODEX_VERSION 'Codex version or latest (blank to skip)' ''
         prompt_init_value CLAUDE_VERSION 'Claude Code version or latest (blank to skip)' ''

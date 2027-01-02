@@ -241,9 +241,25 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
         if ($values['IMAGE_CONFIG'] -ne 'base') {
             $parentDefault = if ($values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] } else { 'base' }
-            $parentAnswer = Read-Host "Parent image [$parentDefault]"
-            $values['PARENT_IMAGE'] = if ($parentAnswer) { $parentAnswer } else { $parentDefault }
-            if (-not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'base' }
+            $parentImages = @($availableImages | Where-Object { $_ -ne $values['IMAGE_CONFIG'] })
+            if (-not $parentImages.Count) { throw 'No parent images are configured.' }
+            Write-Output 'Available parent images:'
+            for ($choice = 0; $choice -lt $parentImages.Count; $choice++) {
+                Write-Output "  $($choice + 1)) $($parentImages[$choice])"
+            }
+            do {
+                $parentAnswer = Read-Host "Select a parent image [$parentDefault]"
+                $choice = 0
+                if (-not $parentAnswer -and $parentDefault -in $parentImages) {
+                    $values['PARENT_IMAGE'] = $parentDefault
+                    break
+                }
+                if ([int]::TryParse($parentAnswer, [ref]$choice) -and $choice -ge 1 -and $choice -le $parentImages.Count) {
+                    $values['PARENT_IMAGE'] = $parentImages[$choice - 1]
+                    break
+                }
+                Write-Output 'Enter a listed number.'
+            } while ($true)
         }
         foreach ($prompt in @(
             @('AI_AGENT_RUNTIME', 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'),
