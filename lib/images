@@ -57,8 +57,7 @@ init_value_get() {
     fi
 }
 
-# Read a deliberately small defaults format used by `agent image`.  It is the
-# same KEY=VALUE grammar as images, with IMAGE_CONFIG as an init-only key.  Keeping it data-only makes this safe to use in unattended setup.
+# Read image settings as data to populate the interactive editor.
 read_init_defaults() {
     local defaults_file="$1" line key value
     [[ -r "$defaults_file" ]] || {
@@ -173,141 +172,115 @@ prompt_init_value() {
 }
 
 run_image_init() {
-    local defaults_file="" assume_yes=0 image_name target_dir confirmation legacy_migration=0
+    local image_name target_dir confirmation legacy_migration=0
     init_values_reset
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --defaults-file)
-                [[ $# -ge 2 ]] || { echo "Missing value for image --defaults-file" >&2; return 1; }
-                defaults_file="$2"; shift 2 ;;
-            --yes) assume_yes=1; shift ;;
             -h|--help)
                 cat <<'EOF'
-Usage: agent image [--defaults-file FILE] [--yes]
+Usage: agent image
 
-Interactively creates or updates an image configuration under AI_AGENT_HOME/images. A defaults file
-uses KEY=VALUE lines; supported keys are IMAGE_CONFIG,
-IMAGE_KIND, IMAGE_VERSION, PARENT_IMAGE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
-RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
+Interactively creates or updates an image configuration under AI_AGENT_HOME/images.
 EOF
                 return 0 ;;
             *) echo "Unknown image option: $1" >&2; return 1 ;;
         esac
     done
-    if [[ -n "$defaults_file" ]]; then
-        read_init_defaults "$defaults_file" || return 1
+    local -a available_images=()
+    local candidate response index
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] && available_images+=("$candidate")
+    done < <(for candidate in "$GLOBAL_IMAGES_DIR"/*.env "$GLOBAL_IMAGES_DIR"/presets/*.env; do
+        [[ -f "$candidate" ]] || continue
+        candidate="${candidate##*/}"
+        printf '%s\n' "${candidate%.env}"
+    done | LC_ALL=C sort -u)
+    if [[ ${#available_images[@]} -eq 0 ]]; then
+        echo 'No images are configured. You must create the base image first.'
+        init_value_set IMAGE_CONFIG base
     else
-        local -a available_images=()
-        local candidate response index
-        while IFS= read -r candidate; do
-            [[ -n "$candidate" ]] && available_images+=("$candidate")
-        done < <(for candidate in "$GLOBAL_IMAGES_DIR"/*.env "$GLOBAL_IMAGES_DIR"/presets/*.env; do
-            [[ -f "$candidate" ]] || continue
-            candidate="${candidate##*/}"
-            printf '%s\n' "${candidate%.env}"
-        done | LC_ALL=C sort -u)
-        if [[ ${#available_images[@]} -eq 0 ]]; then
-            echo 'No images are configured. You must create the base image first.'
-            init_value_set IMAGE_CONFIG base
-        else
-            echo 'Configured images:'
-            index=1
-            for candidate in "${available_images[@]}"; do
-                printf '  %d) %s\n' "$index" "$candidate"
-                ((index++))
-            done
-            printf '  %d) Create a new image\n' "$index"
-            while true; do
-                read -r -p 'Select an image or create a new one: ' response || return 1
-                if [[ "$response" =~ ^[0-9]+$ ]] && (( 10#$response >= 1 && 10#$response <= index )); then
-                    if (( 10#$response == index )); then
-                        read -r -p 'New image name: ' response || return 1
-                        [[ -n "$response" ]] || { echo 'Image name is required.' >&2; return 1; }
-                        for candidate in "${available_images[@]}"; do
-                            [[ "$response" != "$candidate" ]] || { echo 'Image already exists; select it from the list.' >&2; return 1; }
-                        done
-                        init_value_set IMAGE_CONFIG "$response"
-                    else
-                        candidate="${available_images[10#$response-1]}"
-                        [[ ! -f "$GLOBAL_IMAGES_DIR/presets/$candidate.env" ]] || read_init_defaults "$GLOBAL_IMAGES_DIR/presets/$candidate.env" || return 1
-                        [[ ! -f "$GLOBAL_IMAGES_DIR/$candidate.env" ]] || read_init_defaults "$GLOBAL_IMAGES_DIR/$candidate.env" || return 1
-                        unset INIT_VALUE_IMAGE_VERSION
-                        init_value_set IMAGE_CONFIG "$candidate"
-                    fi
-                    break
-                fi
-                echo 'Enter a listed number.' >&2
-            done
-        fi
-        prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
-        case "$(init_value_get AI_AGENT_RUNTIME)" in
-            1) init_value_set AI_AGENT_RUNTIME docker ;;
-            2) init_value_set AI_AGENT_RUNTIME podman ;;
-            3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
-        esac
-        image_name="$(init_value_get IMAGE_CONFIG)"
-        init_value_set IMAGE_KIND "$(init_value_get IMAGE_KIND "$image_name")"
-        if [[ "$image_name" != base ]]; then
-            local -a parent_images=()
-            local parent_default parent_choice
-            parent_default="$(init_value_get PARENT_IMAGE base)"
-            echo 'Available parent images:'
-            index=1
-            for candidate in "${available_images[@]}"; do
-                [[ "$candidate" == "$image_name" ]] && continue
-                parent_images+=("$candidate")
-                printf '  %d) %s\n' "$index" "$candidate"
-                ((index++))
-            done
-            [[ ${#parent_images[@]} -gt 0 ]] || { echo 'No parent images are configured.' >&2; return 1; }
-            while true; do
-                read -r -p "Select a parent image [$parent_default]: " response || return 1
-                if [[ -z "$response" ]]; then
-                    for parent_choice in "${parent_images[@]}"; do
-                        if [[ "$parent_choice" == "$parent_default" ]]; then
-                            init_value_set PARENT_IMAGE "$parent_choice"
-                            break 2
-                        fi
+        echo 'Configured images:'
+        index=1
+        for candidate in "${available_images[@]}"; do
+            printf '  %d) %s\n' "$index" "$candidate"
+            ((index++))
+        done
+        printf '  %d) Create a new image\n' "$index"
+        while true; do
+            read -r -p 'Select an image or create a new one: ' response || return 1
+            if [[ "$response" =~ ^[0-9]+$ ]] && (( 10#$response >= 1 && 10#$response <= index )); then
+                if (( 10#$response == index )); then
+                    read -r -p 'New image name: ' response || return 1
+                    [[ -n "$response" ]] || { echo 'Image name is required.' >&2; return 1; }
+                    for candidate in "${available_images[@]}"; do
+                        [[ "$response" != "$candidate" ]] || { echo 'Image already exists; select it from the list.' >&2; return 1; }
                     done
+                    init_value_set IMAGE_CONFIG "$response"
                 else
-                    index=1
-                    for parent_choice in "${parent_images[@]}"; do
-                        if [[ "$response" == "$index" ]]; then
-                            init_value_set PARENT_IMAGE "$parent_choice"
-                            break 2
-                        fi
-                        ((index++))
-                    done
+                    candidate="${available_images[10#$response-1]}"
+                    [[ ! -f "$GLOBAL_IMAGES_DIR/presets/$candidate.env" ]] || read_init_defaults "$GLOBAL_IMAGES_DIR/presets/$candidate.env" || return 1
+                    [[ ! -f "$GLOBAL_IMAGES_DIR/$candidate.env" ]] || read_init_defaults "$GLOBAL_IMAGES_DIR/$candidate.env" || return 1
+                    unset INIT_VALUE_IMAGE_VERSION
+                    init_value_set IMAGE_CONFIG "$candidate"
                 fi
-                echo 'Enter a listed number.' >&2
-            done
-        fi
-        prompt_init_value CODEX_VERSION 'Codex version or latest (blank to skip)' ''
-        prompt_init_value CLAUDE_VERSION 'Claude Code version or latest (blank to skip)' ''
-        prompt_init_value OPENCODE_VERSION 'OpenCode version or latest (blank to skip)' ''
-        prompt_init_value RUBY_VERSION 'Ruby version or latest (blank to skip)' ''
-        prompt_init_value NODE_VERSION 'Node version or latest (blank to skip)' ''
-        prompt_init_value PYTHON_VERSION 'Python version or latest (blank to skip)' ''
-        prompt_init_value TERRAFORM_VERSION 'Terraform version or latest (blank to skip)' ''
+                break
+            fi
+            echo 'Enter a listed number.' >&2
+        done
     fi
-    # Legacy migration supplies its image and tool values without the normal
-    # questionnaire, but runtime selection should remain part of every
-    # interactive `agent image` flow.
-    if [[ -z "$defaults_file" ]] && ! init_value_has AI_AGENT_RUNTIME; then
-        prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
-        case "$(init_value_get AI_AGENT_RUNTIME)" in
-            1) init_value_set AI_AGENT_RUNTIME docker ;;
-            2) init_value_set AI_AGENT_RUNTIME podman ;;
-            3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
-        esac
+    prompt_init_value AI_AGENT_RUNTIME 'Container runtime (1 Docker, 2 Podman, 3 Custom)' '1'
+    case "$(init_value_get AI_AGENT_RUNTIME)" in
+        1) init_value_set AI_AGENT_RUNTIME docker ;;
+        2) init_value_set AI_AGENT_RUNTIME podman ;;
+        3) init_value_set AI_AGENT_RUNTIME custom; prompt_init_value AI_AGENT_RUNTIME_COMMAND 'Custom container runtime command' 'docker' ;;
+    esac
+    image_name="$(init_value_get IMAGE_CONFIG)"
+    init_value_set IMAGE_KIND "$(init_value_get IMAGE_KIND "$image_name")"
+    if [[ "$image_name" != base ]]; then
+        local -a parent_images=()
+        local parent_default parent_choice
+        parent_default="$(init_value_get PARENT_IMAGE base)"
+        echo 'Available parent images:'
+        index=1
+        for candidate in "${available_images[@]}"; do
+            [[ "$candidate" == "$image_name" ]] && continue
+            parent_images+=("$candidate")
+            printf '  %d) %s\n' "$index" "$candidate"
+            ((index++))
+        done
+        [[ ${#parent_images[@]} -gt 0 ]] || { echo 'No parent images are configured.' >&2; return 1; }
+        while true; do
+            read -r -p "Select a parent image [$parent_default]: " response || return 1
+            if [[ -z "$response" ]]; then
+                for parent_choice in "${parent_images[@]}"; do
+                    if [[ "$parent_choice" == "$parent_default" ]]; then
+                        init_value_set PARENT_IMAGE "$parent_choice"
+                        break 2
+                    fi
+                done
+            else
+                index=1
+                for parent_choice in "${parent_images[@]}"; do
+                    if [[ "$response" == "$index" ]]; then
+                        init_value_set PARENT_IMAGE "$parent_choice"
+                        break 2
+                    fi
+                    ((index++))
+                done
+            fi
+            echo 'Enter a listed number.' >&2
+        done
     fi
+    prompt_init_value CODEX_VERSION 'Codex version or latest (blank to skip)' ''
+    prompt_init_value CLAUDE_VERSION 'Claude Code version or latest (blank to skip)' ''
+    prompt_init_value OPENCODE_VERSION 'OpenCode version or latest (blank to skip)' ''
+    prompt_init_value RUBY_VERSION 'Ruby version or latest (blank to skip)' ''
+    prompt_init_value NODE_VERSION 'Node version or latest (blank to skip)' ''
+    prompt_init_value PYTHON_VERSION 'Python version or latest (blank to skip)' ''
+    prompt_init_value TERRAFORM_VERSION 'Terraform version or latest (blank to skip)' ''
     image_name="$(init_value_get IMAGE_CONFIG base)"
     if [[ -z "$(list_configured_images)" && "$image_name" != base ]]; then
         echo "No images are configured. You must create the base image first." >&2
-        return 1
-    fi
-    if init_value_has SCOPE && [[ "$(init_value_get SCOPE)" != global ]]; then
-        echo "Images are global; remove SCOPE from the defaults file." >&2
         return 1
     fi
     init_value_set AI_AGENT_RUNTIME "$(init_value_get AI_AGENT_RUNTIME docker)"
@@ -327,10 +300,9 @@ EOF
     for key in "${IMAGE_SUMMARY_KEYS[@]}"; do
         init_value_has "$key" && [[ -n "$(init_value_get "$key")" ]] && printf '  %s=%s\n' "$key" "$(init_value_get "$key")"
     done
-    if [[ "$assume_yes" != 1 ]]; then
-        read -r -p 'Write this image? [y/N] ' confirmation
-        [[ "$confirmation" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo 'Image creation cancelled.'; return 0; }
-    fi
+    read -r -p 'Write this image? [y/N] ' confirmation
+    [[ "$confirmation" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo 'Image creation cancelled.'; return 0; }
+
     write_image_from_init "$image_name" "$target_dir" || return 1
     if (( legacy_migration )); then
         backup_legacy_versions "$VERSIONS_ENV_FILE" || {

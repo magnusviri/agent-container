@@ -11,7 +11,7 @@ function Show-Usage {
 Usage:
   agent [options] [IMAGE]
   agent init
-  agent image [--defaults-file FILE] [--yes]
+  agent image
   agent upgrade
   agent build [IMAGE] [docker-build-options...]
   agent root [command...]
@@ -46,10 +46,9 @@ Behavior:
       Start an interactive shell in a configured image (such as dev or ops).
       Without IMAGE, the base image is used.
 
-  agent image [--defaults-file FILE] [--yes]
+  agent image
       Create or update an image configuration in AI_AGENT_HOME/images.
       Select an existing image or create a new one.
-      Use --defaults-file FILE --yes for unattended setup.
 
   agent init
       Configure the launcher and PowerShell integration.

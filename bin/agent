@@ -173,7 +173,7 @@ Usage:
   agent [options]
   agent run IMAGE [options]
   agent init
-  agent image [--defaults-file FILE] [--yes]
+  agent image
   agent upgrade
   agent build [IMAGE] [docker-build-options...]
   agent root [command...]
@@ -210,10 +210,9 @@ Behavior:
       If a different image container already exists for this workspace, choose
       whether to use it or delete it and create the requested image.
 
-  agent image [--defaults-file FILE] [--yes]
+  agent image
       Create or update an image configuration in AI_AGENT_HOME/images.
       Select an existing image or create a new one.
-      Use --defaults-file FILE --yes for unattended setup.
 
   agent init
       Configure the launcher and shell integration.

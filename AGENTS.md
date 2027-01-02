@@ -2,31 +2,29 @@
 
 ## Project Structure & Module Organization
 
-This repository contains container launcher scripts in `bin/`. `agent` is the Bash launcher, `agent.ps1` is its PowerShell counterpart, and `agent.cmd` is the Windows command wrapper. `agent-entrypoint` initializes the container user and dispatches commands. `dockerfiles/Dockerfile.base` defines the base image; `VERSION` contains the release version. Keep corresponding behavior aligned across the Bash and PowerShell launchers.
-
-The current checkout has no dedicated tests or assets directory. The Dockerfile references additional build inputs, including `agent-config-audit`, `ralph`, and container guidance files, which are not present in this checkout.
+`bin/agent` is the Bash launcher for Linux and macOS; `bin/agent.ps1` and `bin/agent.cmd` provide the Windows launcher. Shared image and upgrade logic lives in `lib/`, with Bash and PowerShell counterparts. `agent-entrypoint` initializes the container user. `dockerfiles/` contains the base and layered image definitions, `volumes/` contains container guidance and configuration, and `VERSION` records the release version. The checkout has no dedicated tests or assets directory.
 
 ## Build, Test, and Development Commands
 
-- `bash -n bin/agent agent-entrypoint` checks Bash syntax without starting a container.
-- `shellcheck bin/agent agent-entrypoint` checks shell scripts for common errors.
-- `AI_AGENT_HOME="$PWD" ./bin/agent --version` prints the launcher version using this checkout's `VERSION` file.
-- `AI_AGENT_HOME="$PWD" ./bin/agent build` builds the base image when a Docker daemon is available.
+- `bash -n bin/agent agent-entrypoint lib/images lib/upgrade` checks Bash syntax.
+- `shellcheck bin/agent agent-entrypoint lib/images lib/upgrade` reports common shell issues.
+- `AI_AGENT_HOME="$PWD" ./bin/agent --version` exercises version reporting from this checkout.
+- `AI_AGENT_HOME="$PWD" ./bin/agent build base` builds the configured base image; it requires an image configuration and a reachable container runtime.
 
-Image builds and container runs require a reachable Docker daemon; the standard development container may not provide one.
+See `README.md` for image configuration and launcher usage. The development container may not have access to a Docker daemon.
 
 ## Coding Style & Naming Conventions
 
-Follow the surrounding script's indentation and formatting: the launcher generally uses four spaces, while the entrypoint uses two. Use descriptive lowercase function names and uppercase names for environment variables and constants. Quote shell expansions, validate external input, and preserve existing error handling. Use `shfmt` and ShellCheck for Bash changes; use PowerShell's `Invoke-Formatter` where appropriate for `agent.ps1`.
+Follow the surrounding file's indentation: the Bash launcher generally uses four spaces, while the entrypoint uses two. Use descriptive lowercase function names and uppercase environment variables. Quote shell expansions, validate external input, and preserve existing error handling. Use `shfmt` and ShellCheck for Bash, and PowerShell's `Invoke-Formatter` where appropriate. Keep equivalent Bash and PowerShell behavior aligned.
 
 ## Testing Guidelines
 
-No automated test suite or coverage threshold is present in this checkout. Run the syntax and lint checks above for Bash changes, and exercise affected launcher options where dependencies permit. For cross-platform changes, verify the equivalent PowerShell and Windows wrapper behavior on a suitable system. Document any checks that could not run.
+There is no dedicated automated test suite or coverage threshold in this checkout. Run syntax and lint checks for affected shell scripts and exercise changed launcher options when dependencies permit. For cross-platform changes, check the PowerShell launcher and Windows wrapper on a suitable system. Report checks that could not run.
 
-## Commits & Pull Requests
+## Commit & Pull Request Guidelines
 
-Use concise, imperative commit subjects that describe the change. Pull requests should explain the user-visible behavior, list verification performed, and link relevant issues. Include platform details and command output when they help reviewers reproduce launcher or container changes.
+Recent commits use short, imperative subjects, such as “Remove legacy behavior.” Describe the user-visible change in the pull request, list verification performed, and link relevant issues. Include platform details or command output when useful for reproduction.
 
 ## Security & Configuration
 
-Treat image files and environment variables as configuration, not executable shell code. Do not commit credentials, local agent state, or session data; consult `.gitignore` before adding files.
+Treat image files and environment variables as configuration, not executable shell code. Do not commit credentials, local agent state, or session data; review `.gitignore` before adding files.

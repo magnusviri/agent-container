@@ -176,24 +176,14 @@ function Invoke-ImageInit {
         [string[]] $InitArguments,
         [string] $AgentHome
     )
-    $defaultsFile = $null
-    $assumeYes = $false
     $legacyMigration = $false
     for ($index = 0; $index -lt $InitArguments.Count; $index++) {
         switch ($InitArguments[$index]) {
-            '--defaults-file' {
-                if (++$index -ge $InitArguments.Count) { throw 'Missing value for image --defaults-file' }
-                $defaultsFile = $InitArguments[$index]
-            }
-            '--yes' { $assumeYes = $true }
             '--help' {
                 @'
-Usage: agent image [--defaults-file FILE] [--yes]
+Usage: agent image
 
-Interactively creates or updates an image configuration under AI_AGENT_HOME/images. A defaults file
-uses KEY=VALUE lines; supported keys are IMAGE_CONFIG,
-IMAGE_KIND, IMAGE_VERSION, PARENT_IMAGE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
-RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
+Interactively creates or updates an image configuration under AI_AGENT_HOME/images.
 '@ | Write-Output
                 return
             }
@@ -201,8 +191,8 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
     }
     $legacyPath = Join-Path $AgentHome 'versions.env'
-    $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } else { @{} }
-    if (-not $defaultsFile -and -not $legacyMigration) {
+    $values = @{}
+    if (-not $legacyMigration) {
         $imageDirectory = Join-Path $AgentHome 'images'
         $availableImages = @(
             @(
@@ -282,22 +272,10 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
             '3' { $values['AI_AGENT_RUNTIME'] = 'custom'; $values['AI_AGENT_RUNTIME_COMMAND'] = Read-Host 'Custom container runtime command [docker]'; if (-not $values['AI_AGENT_RUNTIME_COMMAND']) { $values['AI_AGENT_RUNTIME_COMMAND'] = 'docker' } }
         }
     }
-    # Legacy migration bypasses the normal questionnaire, so ask for the
-    # runtime here to keep every interactive `agent image` flow consistent.
-    if (-not $defaultsFile -and -not $values['AI_AGENT_RUNTIME']) {
-        $values['AI_AGENT_RUNTIME'] = Read-Host 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'
-        if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = '1' }
-        switch ($values['AI_AGENT_RUNTIME']) {
-            '1' { $values['AI_AGENT_RUNTIME'] = 'docker' }
-            '2' { $values['AI_AGENT_RUNTIME'] = 'podman' }
-            '3' { $values['AI_AGENT_RUNTIME'] = 'custom'; $values['AI_AGENT_RUNTIME_COMMAND'] = Read-Host 'Custom container runtime command [docker]'; if (-not $values['AI_AGENT_RUNTIME_COMMAND']) { $values['AI_AGENT_RUNTIME_COMMAND'] = 'docker' } }
-        }
-    }
     $imageName = if ($values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] } else { 'base' }
     $existingImages = @(Get-ChildItem -LiteralPath (Join-Path $AgentHome 'images'), (Join-Path $AgentHome 'images/presets') -Filter '*.env' -File -ErrorAction SilentlyContinue)
     if (-not $existingImages.Count -and $imageName -ne 'base') { throw 'No images are configured. You must create the base image first.' }
     if ($imageName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid image name: $imageName" }
-    if ($values.ContainsKey('SCOPE') -and $values['SCOPE'] -ne 'global') { throw 'Images are global; remove SCOPE from the defaults file.' }
     $targetDirectory = Join-Path $AgentHome 'images'
     if (-not $values['IMAGE_KIND']) { $values['IMAGE_KIND'] = $imageName }
     if ($imageName -ne 'base' -and -not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'base' }
@@ -316,7 +294,7 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
     foreach ($key in $script:ImageSummaryKeys) {
         if ($values[$key]) { Write-Output "  $key=$($values[$key])" }
     }
-    if (-not $assumeYes -and (Read-Host 'Write this image? [y/N]') -notmatch '^[Yy](es)?$') {
+    if ((Read-Host 'Write this image? [y/N]') -notmatch '^[Yy](es)?$') {
         Write-Output 'Image creation cancelled.'
         return
     }
