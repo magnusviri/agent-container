@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# The core layer intentionally contains only the common launcher/runtime
+# The base layer intentionally contains only the common launcher/runtime
 # essentials. Language runtimes, coding agents, and operations tools live in
 # generated image layers (dockerfiles/Dockerfile.image).
 ARG DEBIAN_VERSION=bookworm-slim
@@ -57,9 +57,9 @@ ARG IMAGE_CONTENT=
 RUN printf '%s\n' "$IMAGE_CONTENT" > /tmp/agent-image/image.env \
     && /bin/bash /tmp/agent-image/image-contents /tmp/agent-image/image.env \
     && rm -rf /tmp/agent-image
-LABEL org.opencontainers.image.title="agent-container-core" \
+LABEL org.opencontainers.image.title="agent-container-base" \
     org.opencontainers.image.version="${PROJECT_VERSION}" \
-    org.opencontainers.image.image="core" \
+    org.opencontainers.image.image="base" \
     org.opencontainers.image.image-version="${IMAGE_VERSION}"
 
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint"]

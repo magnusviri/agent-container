@@ -44,11 +44,11 @@ Behavior:
 
   agent IMAGE
       Start an interactive shell in a configured image (such as dev or ops).
-      Without IMAGE, the core image is used.
+      Without IMAGE, the base image is used.
 
   agent image [--defaults-file FILE] [--yes]
       Create or update an image configuration in AI_AGENT_HOME/images.
-      If versions.env exists, preview and migrate its supported values.
+      Select an existing image or create a new one.
       Use --defaults-file FILE --yes for unattended setup.
 
   agent init
@@ -707,7 +707,7 @@ try {
     $script:VerboseLogging = $env:AI_AGENT_VERBOSE -eq '1'
     $script:SshHostPort = $env:AI_AGENT_SSH_PORT
     $script:Workspace = (Get-Item -LiteralPath (Get-Location).Path).FullName
-    $requestedImage = if ($env:AI_AGENT_IMAGE_NAME) { $env:AI_AGENT_IMAGE_NAME } else { 'core' }
+    $requestedImage = if ($env:AI_AGENT_IMAGE_NAME) { $env:AI_AGENT_IMAGE_NAME } else { 'base' }
     $legacyCommands = @('init', 'image', 'build', 'root', 'stop', 'delete', 'status', 'list', 'ls', 'cd', 'tunnel', 'exec', 'codex', 'claude', 'opencode')
     if ($Arguments.Count -and $Arguments[0] -match '^-') {
         # Options precede the image in the documented form (`agent -p 3000 dev`).

@@ -212,7 +212,7 @@ Behavior:
 
   agent image [--defaults-file FILE] [--yes]
       Create or update an image configuration in AI_AGENT_HOME/images.
-      If versions.env exists, preview and migrate its supported values.
+      Select an existing image or create a new one.
       Use --defaults-file FILE --yes for unattended setup.
 
   agent init

@@ -103,7 +103,7 @@ function Invoke-Migration01To02 {
                 $conflicts = $true
             } else {
                 New-Item -ItemType Directory -Force -Path $imageDirectory | Out-Null
-                $contents = @('# Migrated from versions.env; review the backup for unsupported settings.', 'IMAGE_KIND=dev', 'IMAGE_VERSION=1', 'PARENT_IMAGE=core')
+                $contents = @('# Migrated from versions.env; review the backup for unsupported settings.', 'IMAGE_KIND=dev', 'IMAGE_VERSION=1', 'PARENT_IMAGE=base')
                 foreach ($key in $values.Keys) { if ($values[$key]) { $contents += "$key=$($values[$key])" } }
                 $stream = [System.IO.File]::Open($image, [System.IO.FileMode]::CreateNew)
                 try {

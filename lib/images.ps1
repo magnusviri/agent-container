@@ -16,7 +16,7 @@ $script:ImageBuildEnvKeys = @(
 function Invoke-AgentBuild {
     param([string[]] $DockerBuildArguments = @())
 
-    $dockerfile = 'Dockerfile.core'
+    $dockerfile = 'Dockerfile.base'
     $baseArguments = @()
     if ($script:ImageConfig.ParentName) {
         $previousImage = $env:AI_AGENT_IMAGE_NAME
@@ -70,7 +70,7 @@ function Resolve-AgentImage {
         (Join-Path $globalImages "presets/$ImageConfig.env"),
         (Join-Path $globalImages "$ImageConfig.env")
     )
-    if ($ImageConfig -ne 'core' -and -not ($imageFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
+    if ($ImageConfig -ne 'base' -and -not ($imageFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
         $names = @(
             (Get-ChildItem -LiteralPath $globalImages -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName),
             (Get-ChildItem -LiteralPath (Join-Path $globalImages 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName)
@@ -92,8 +92,8 @@ function Resolve-AgentImage {
     }
 
     $parentImage = $settings['PARENT_IMAGE']
-    if ($ImageConfig -eq 'core' -and $parentImage) { throw 'The core image cannot have a parent image.' }
-    if ($ImageConfig -ne 'core' -and -not $parentImage) { throw "Image '$ImageConfig' must declare PARENT_IMAGE. Select a parent with agent init or add PARENT_IMAGE=core." }
+    if ($ImageConfig -eq 'base' -and $parentImage) { throw 'The base image cannot have a parent image.' }
+    if ($ImageConfig -ne 'base' -and -not $parentImage) { throw "Image '$ImageConfig' must declare PARENT_IMAGE. Select a parent with agent image or add PARENT_IMAGE=base." }
     $parentHash = ''
     $parentVersion = ''
     if ($parentImage) {
@@ -190,8 +190,8 @@ function Invoke-ImageInit {
                 @'
 Usage: agent image [--defaults-file FILE] [--yes]
 
-Interactively creates an image configuration under AI_AGENT_HOME/images. A defaults file
-uses KEY=VALUE lines; supported init keys are IMAGE_CONFIG,
+Interactively creates or updates an image configuration under AI_AGENT_HOME/images. A defaults file
+uses KEY=VALUE lines; supported keys are IMAGE_CONFIG,
 IMAGE_KIND, IMAGE_VERSION, PARENT_IMAGE, AI_AGENT_RUNTIME, AI_AGENT_RUNTIME_COMMAND, AI_AGENT_IMAGE, CODEX_VERSION, CLAUDE_VERSION, OPENCODE_VERSION,
 RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
 '@ | Write-Output
@@ -201,22 +201,49 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
         }
     }
     $legacyPath = Join-Path $AgentHome 'versions.env'
-    $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } elseif (Test-Path -LiteralPath $legacyPath -PathType Leaf) { $legacyMigration = $true; Read-LegacyVersions $legacyPath } else { @{} }
+    $values = if ($defaultsFile) { Read-InitDefaults $defaultsFile } else { @{} }
     if (-not $defaultsFile -and -not $legacyMigration) {
-        $values['IMAGE_CONFIG'] = Read-Host 'Image (1 core, 2 dev, 3 ops, 4 custom; or a name) [2]'
-        if (-not $values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] = '2' }
-        switch ($values['IMAGE_CONFIG']) {
-            '1' { $values['IMAGE_CONFIG'] = 'core' }
-            '2' { $values['IMAGE_CONFIG'] = 'dev' }
-            '3' { $values['IMAGE_CONFIG'] = 'ops' }
-            '4' {
-                $values['IMAGE_CONFIG'] = Read-Host 'Custom image name [custom]'
-                if (-not $values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] = 'custom' }
+        $imageDirectory = Join-Path $AgentHome 'images'
+        $availableImages = @(
+            @(
+            Get-ChildItem -LiteralPath $imageDirectory -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName
+            Get-ChildItem -LiteralPath (Join-Path $imageDirectory 'presets') -Filter '*.env' -File -ErrorAction SilentlyContinue | ForEach-Object BaseName
+            ) | Sort-Object -Unique
+        )
+        if (-not $availableImages.Count) {
+            Write-Output 'No images are configured. You must create the base image first.'
+            $values['IMAGE_CONFIG'] = 'base'
+        } else {
+            Write-Output 'Configured images:'
+            for ($choice = 0; $choice -lt $availableImages.Count; $choice++) {
+                Write-Output "  $($choice + 1)) $($availableImages[$choice])"
             }
+            Write-Output "  $($availableImages.Count + 1)) Create a new image"
+            do {
+                $response = Read-Host 'Select an image or create a new one'
+                $choice = 0
+            } until ([int]::TryParse($response, [ref]$choice) -and $choice -ge 1 -and $choice -le ($availableImages.Count + 1))
+            if ($choice -eq $availableImages.Count + 1) {
+                $name = Read-Host 'New image name'
+                if (-not $name) { throw 'Image name is required.' }
+                if ($name -in $availableImages) { throw 'Image already exists; select it from the list.' }
+            } else {
+                $name = $availableImages[$choice - 1]
+                foreach ($path in @((Join-Path $imageDirectory "presets/$name.env"), (Join-Path $imageDirectory "$name.env"))) {
+                    if (Test-Path -LiteralPath $path -PathType Leaf) {
+                        $existing = Read-InitDefaults $path
+                        foreach ($key in $existing.Keys) { $values[$key] = $existing[$key] }
+                    }
+                }
+                $values.Remove('IMAGE_VERSION')
+            }
+            $values['IMAGE_CONFIG'] = $name
         }
-        if ($values['IMAGE_CONFIG'] -ne 'core') {
-            $values['PARENT_IMAGE'] = Read-Host 'Parent image [core]'
-            if (-not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'core' }
+        if ($values['IMAGE_CONFIG'] -ne 'base') {
+            $parentDefault = if ($values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] } else { 'base' }
+            $parentAnswer = Read-Host "Parent image [$parentDefault]"
+            $values['PARENT_IMAGE'] = if ($parentAnswer) { $parentAnswer } else { $parentDefault }
+            if (-not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'base' }
         }
         foreach ($prompt in @(
             @('AI_AGENT_RUNTIME', 'Container runtime (1 Docker, 2 Podman, 3 Custom) [1]'),
@@ -227,7 +254,11 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
             @('NODE_VERSION', 'Node version or latest (blank to skip)'),
             @('PYTHON_VERSION', 'Python version or latest (blank to skip)'),
             @('TERRAFORM_VERSION', 'Terraform version or latest (blank to skip)')
-        )) { $values[$prompt[0]] = Read-Host $prompt[1] }
+        )) {
+            $current = $values[$prompt[0]]
+            $answer = Read-Host "$($prompt[1]) [$current]"
+            if ($answer) { $values[$prompt[0]] = $answer }
+        }
         if (-not $values['AI_AGENT_RUNTIME']) { $values['AI_AGENT_RUNTIME'] = '1' }
         switch ($values['AI_AGENT_RUNTIME']) {
             '1' { $values['AI_AGENT_RUNTIME'] = 'docker' }
@@ -246,12 +277,14 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
             '3' { $values['AI_AGENT_RUNTIME'] = 'custom'; $values['AI_AGENT_RUNTIME_COMMAND'] = Read-Host 'Custom container runtime command [docker]'; if (-not $values['AI_AGENT_RUNTIME_COMMAND']) { $values['AI_AGENT_RUNTIME_COMMAND'] = 'docker' } }
         }
     }
-    $imageName = if ($values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] } else { 'dev' }
+    $imageName = if ($values['IMAGE_CONFIG']) { $values['IMAGE_CONFIG'] } else { 'base' }
+    $existingImages = @(Get-ChildItem -LiteralPath (Join-Path $AgentHome 'images'), (Join-Path $AgentHome 'images/presets') -Filter '*.env' -File -ErrorAction SilentlyContinue)
+    if (-not $existingImages.Count -and $imageName -ne 'base') { throw 'No images are configured. You must create the base image first.' }
     if ($imageName -notmatch '^[a-z0-9][a-z0-9_-]*$') { throw "Invalid image name: $imageName" }
     if ($values.ContainsKey('SCOPE') -and $values['SCOPE'] -ne 'global') { throw 'Images are global; remove SCOPE from the defaults file.' }
     $targetDirectory = Join-Path $AgentHome 'images'
     if (-not $values['IMAGE_KIND']) { $values['IMAGE_KIND'] = $imageName }
-    if ($imageName -ne 'core' -and -not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'core' }
+    if ($imageName -ne 'base' -and -not $values['PARENT_IMAGE']) { $values['PARENT_IMAGE'] = 'base' }
     $existingImagePath = Join-Path $targetDirectory "$imageName.env"
     if (-not $values['IMAGE_VERSION'] -and (Test-Path -LiteralPath $existingImagePath -PathType Leaf)) {
         $existingVersion = (Get-Content -LiteralPath $existingImagePath | Where-Object { $_ -match '^IMAGE_VERSION=(\d+)$' } | Select-Object -First 1)
@@ -274,12 +307,12 @@ RUBY_VERSION, NODE_VERSION, PYTHON_VERSION, and TERRAFORM_VERSION.
     $null = New-Item -ItemType Directory -Force -Path $targetDirectory
     $imagePath = Join-Path $targetDirectory "$imageName.env"
     $contents = @('# Generated by agent image. Edit values or rerun agent image to update.', "IMAGE_KIND=$($values['IMAGE_KIND'])", "IMAGE_VERSION=$($values['IMAGE_VERSION'])")
-    if ($imageName -ne 'core') { $contents += "PARENT_IMAGE=$($values['PARENT_IMAGE'])" }
+    if ($imageName -ne 'base') { $contents += "PARENT_IMAGE=$($values['PARENT_IMAGE'])" }
     foreach ($key in $script:ImageInitKeys) {
         if ($values[$key]) { $contents += "$key=$($values[$key])" }
     }
     Set-Content -LiteralPath $imagePath -Value $contents -Encoding ASCII
-    if ($imageName -ne 'core') {
+    if ($imageName -ne 'base') {
         $imageDockerfile = Join-Path (Join-Path (Split-Path -Parent $targetDirectory) 'dockerfiles') "Dockerfile.$imageName"
         if (-not (Test-Path -LiteralPath $imageDockerfile -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $AgentHome 'images/templates/Dockerfile.image') -PathType Leaf)) {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $imageDockerfile) | Out-Null
